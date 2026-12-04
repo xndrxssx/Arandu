@@ -1,3 +1,4 @@
+import logging
 import secrets
 import string
 
@@ -15,6 +16,7 @@ from .models import PerfilUsuario
 from .validators import validar_matricula
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 _SIMBOLOS_SEGUROS = '@#$%&*!'
 _LETRAS_MAIUSCULAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
@@ -70,10 +72,17 @@ def _enviar_boas_vindas_pos_commit(perfil_id, senha_temporaria=None):
     perfil = PerfilUsuario.objects.select_related('turma').filter(pk=perfil_id).first()
     if perfil is None:
         return
-    if perfil.tipo == PerfilUsuario.TIPO_BIBLIOTECARIO:
-        enviar_email_boas_vindas_bibliotecario(perfil, senha_temporaria=senha_temporaria)
-    else:
-        enviar_email_boas_vindas_aluno(perfil, senha_temporaria=senha_temporaria)
+    try:
+        if perfil.tipo == PerfilUsuario.TIPO_BIBLIOTECARIO:
+            enviar_email_boas_vindas_bibliotecario(perfil, senha_temporaria=senha_temporaria)
+        else:
+            enviar_email_boas_vindas_aluno(perfil, senha_temporaria=senha_temporaria)
+    except Exception:
+        logger.exception(
+            'Falha ao enviar e-mail de boas-vindas para o perfil %s (%s).',
+            perfil.id,
+            perfil.email,
+        )
 
 
 def _validar_senha_para_usuario(senha, user_obj):
