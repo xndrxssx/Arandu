@@ -1242,3 +1242,479 @@ class ArquivoProtegidoTests(CatalogoBaseMixin, APITestCase):
         )
         self.assertEqual(downloads.count(), 2)
         self.assertTrue(all(reg.emprestimo is None for reg in downloads))
+
+
+
+class DominioPublicoIntegracaoTests(APITestCase):
+    """Testes unitários da integração controlada com Internet Archive (mocks HTTP e SSRF)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.temp_media = tempfile.mkdtemp(prefix='arandu_ia_media_')
+        cls.temp_private = tempfile.mkdtemp(prefix='arandu_ia_private_')
+        cls.override = override_settings(
+            MEDIA_ROOT=cls.temp_media,
+            PRIVATE_MEDIA_ROOT=cls.temp_private,
+            USE_S3_STORAGE=False,
+        )
+        cls.override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.override.disable()
+        shutil.rmtree(cls.temp_media, ignore_errors=True)
+        shutil.rmtree(cls.temp_private, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        from apps.contas.services import criar_aluno, criar_bibliotecario
+
+        cache.clear()
+        self.bib_password = 'Bib@2026!Teste'
+        self.aluno_password = 'Aluno@2026!Teste'
+
+        self.bib_perfil, _ = criar_bibliotecario(
+            nome='Bibliotecária Teste',
+            email='bib.ia@arandu.edu.br',
+            matricula='BIB-IA-01',
+            senha=self.bib_password,
+            precisa_trocar_senha=False,
+            enviar_email=False,
+        )
+        self.aluno_perfil, _ = criar_aluno(
+            nome='Aluno Teste',
+            email='aluno.ia@arandu.edu.br',
+            matricula='2026-IA-01',
+            senha=self.aluno_password,
+            precisa_trocar_senha=False,
+            enviar_email=False,
+        )
+        self.categoria = Categoria.objects.create(nome='Literatura Brasileira')
+
+    def _autenticar(self, identificador, password):
+        resp = self.client.post(
+            reverse('auth-login'),
+            {'identificador': identificador, 'password': password},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {resp.data['access']}")
+
+    def test_aluno_nao_pode_pesquisar_dominio_publico(self):
+        self._autenticar('2026-IA-01', self.aluno_password)
+        url = reverse('gestao-livros-buscar-dominio-publico')
+        resp = self.client.get(url, {'q': 'Machado'})
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_busca_internet_archive_mockada_retorna_procedencia(self):
+        from unittest.mock import MagicMock, patch
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+
+        search_resp = MagicMock(status_code=200, headers={})
+        search_resp.json.return_value = {
+            'response': {
+                'docs': [
+                    {
+                        'identifier': 'dom-casmurro-1899',
+                        'title': 'Dom Casmurro',
+                        'creator': 'Machado de Assis',
+                        'year': 1899,
+                        'licenseurl': 'https://creativecommons.org/publicdomain/mark/1.0/',
+                    }
+                ]
+            }
+        }
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=search_resp):
+            url = reverse('gestao-livros-buscar-dominio-publico')
+            resp = self.client.get(url, {'q': 'Dom Casmurro'})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp.data['resultados']), 1)
+        item = resp.data['resultados'][0]
+        self.assertEqual(item['identificador'], 'dom-casmurro-1899')
+        self.assertEqual(item['fonte'], 'Internet Archive')
+        self.assertEqual(item['formato'], 'PDF')
+        self.assertTrue(item['autor_referencia_br'])
+        self.assertTrue(item['requer_conferencia_direitos'])
+        self.assertEqual(
+            item['arquivo_url'],
+            'https://archive.org/details/dom-casmurro-1899',
+        )
+
+    def test_protecao_ssrf_rejeita_hosts_nao_autorizados_e_redirecionamento(self):
+        from unittest.mock import MagicMock, patch
+
+        from apps.arandu.dominio_publico import (
+            ErroIntegracaoDominioPublico,
+            baixar_pdf_internet_archive,
+            validar_url_internet_archive,
+        )
+
+        for url_invalida in (
+            'http://archive.org/download/a/b.pdf',
+            'https://169.254.169.254/latest/meta-data/',
+            'https://127.0.0.1/teste.pdf',
+            'https://evil.com/livro.pdf',
+            'https://user:pass@archive.org/livro.pdf',
+        ):
+            with self.assertRaises(ErroIntegracaoDominioPublico):
+                validar_url_internet_archive(url_invalida)
+
+        redirect_resp = MagicMock(
+            status_code=302,
+            headers={'Location': 'https://evil.com/malicioso.pdf'},
+        )
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=redirect_resp):
+            with self.assertRaises(ErroIntegracaoDominioPublico):
+                baixar_pdf_internet_archive('https://archive.org/download/item/livro.pdf')
+
+    def test_importacao_pdf_externo_valida_assinatura_e_publica_livro(self):
+        from unittest.mock import MagicMock, patch
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+
+        # 1) Conteúdo falso (sem %PDF-) deve ser rejeitado com 400
+        fake_pdf_resp = MagicMock(status_code=200, headers={'Content-Length': '12'})
+        fake_pdf_resp.iter_content.return_value = [b'<html>nao</html>']
+
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=fake_pdf_resp):
+            resp_erro = self.client.post(
+                reverse('gestao-livros-list'),
+                {
+                    'titulo': 'Dom Casmurro',
+                    'autores_nomes': ['Machado de Assis'],
+                    'categoria': str(self.categoria.id),
+                    'ano_publicacao': 1899,
+                    'dominio_publico': True,
+                    'ativo': True,
+                    'arquivo_url_externa': 'https://archive.org/download/dom-casmurro/dom.pdf',
+                },
+                format='json',
+            )
+        self.assertEqual(resp_erro.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 2) PDF legítimo (%PDF-) cria o livro e respeita dominio_publico informado (False)
+        valid_pdf_resp = MagicMock(status_code=200, headers={'Content-Length': '24'})
+        valid_pdf_resp.iter_content.return_value = [b'%PDF-1.4\n1 0 obj\n%%EOF\n']
+
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=valid_pdf_resp):
+            resp_ok = self.client.post(
+                reverse('gestao-livros-list'),
+                {
+                    'titulo': 'Dom Casmurro',
+                    'autores_nomes': ['Machado de Assis'],
+                    'categoria': str(self.categoria.id),
+                    'ano_publicacao': 1899,
+                    'dominio_publico': False,
+                    'ativo': True,
+                    'arquivo_url_externa': 'https://archive.org/download/dom-casmurro/dom.pdf',
+                },
+                format='json',
+            )
+        self.assertEqual(resp_ok.status_code, status.HTTP_201_CREATED)
+        livro = Livro.objects.get(pk=resp_ok.data['id'])
+        self.assertTrue(livro.possui_pdf)
+        self.assertFalse(livro.dominio_publico)
+        self.assertEqual(list(livro.autores.values_list('nome', flat=True)), ['Machado de Assis'])
+
+
+    def test_busca_isbn_google_books_valida_e_retorna_metadados(self):
+        from unittest.mock import MagicMock, patch
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+        url = reverse('gestao-livros-buscar-isbn')
+
+        # ISBN inválido -> 400 sem chamar API externa
+        resp_invalido = self.client.get(url, {'isbn': '123456'})
+        self.assertEqual(resp_invalido.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # ISBN não encontrado em ambas as APIs -> 404
+        not_found_google = MagicMock(status_code=200, headers={})
+        not_found_google.json.return_value = {'totalItems': 0, 'items': []}
+        not_found_ol = MagicMock(status_code=404, headers={})
+        with patch('apps.arandu.dominio_publico.requests.get', side_effect=[not_found_google, not_found_ol]):
+            resp_404 = self.client.get(url, {'isbn': '978-85-359-0277-8'})
+        self.assertEqual(resp_404.status_code, status.HTTP_404_NOT_FOUND)
+
+        # ISBN válido encontrado -> 200 com capa HTTPS e aviso de direitos
+        ok_resp = MagicMock(status_code=200, headers={})
+        ok_resp.json.return_value = {
+            'totalItems': 1,
+            'items': [
+                {
+                    'volumeInfo': {
+                        'title': 'Dom Casmurro',
+                        'authors': ['Machado de Assis'],
+                        'publisher': 'Companhia das Letras',
+                        'publishedDate': '2016-05-01',
+                        'description': '<p>Edição escolar anotada.</p>',
+                        'infoLink': 'https://books.google.com/books?id=teste',
+                        'imageLinks': {
+                            'thumbnail': 'http://books.google.com/books/content?id=teste&printsec=frontcover',
+                        },
+                    }
+                }
+            ],
+        }
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=ok_resp):
+            resp_200 = self.client.get(url, {'isbn': '978-85-359-0277-8'})
+
+        self.assertEqual(resp_200.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_200.data['titulo'], 'Dom Casmurro')
+        self.assertEqual(resp_200.data['editora'], 'Companhia das Letras')
+        self.assertEqual(resp_200.data['ano_publicacao'], 2016)
+        self.assertEqual(resp_200.data['fonte'], 'Google Books')
+        self.assertTrue(resp_200.data['capa_url'].startswith('https://books.google.com/'))
+
+    def test_publicar_livro_com_editora_nome_e_capa_google_books(self):
+        from unittest.mock import MagicMock, patch
+
+        from PIL import Image
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+        img_buf = io.BytesIO()
+        Image.new('RGB', (40, 60), color=(20, 80, 120)).save(img_buf, format='JPEG')
+        cover_resp = MagicMock(
+            status_code=200,
+            headers={'Content-Length': str(len(img_buf.getvalue())), 'Content-Type': 'image/jpeg'},
+        )
+        cover_resp.iter_content.return_value = [img_buf.getvalue()]
+
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=cover_resp):
+            resp = self.client.post(
+                reverse('gestao-livros-list'),
+                {
+                    'titulo': 'Memórias Póstumas',
+                    'autores_nomes': ['Machado de Assis'],
+                    'editora_nome': 'Penguin Companhia',
+                    'categoria': str(self.categoria.id),
+                    'isbn': '978-85-359-0277-8',
+                    'ano_publicacao': 2014,
+                    'dominio_publico': False,
+                    'ativo': True,
+                    'capa_url_externa': 'https://books.google.com/books/content?id=teste',
+                },
+                format='json',
+            )
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        livro = Livro.objects.get(pk=resp.data['id'])
+        self.assertIsNotNone(livro.editora)
+        self.assertEqual(livro.editora.nome, 'Penguin Companhia')
+        self.assertTrue(bool(livro.capa))
+        self.assertFalse(livro.dominio_publico)
+
+
+    def test_isbn_fallback_open_library_apos_429_e_erro_dns_e_indisponibilidade_total(self):
+        from unittest.mock import MagicMock, patch
+
+        import requests as req_lib
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+        url = reverse('gestao-livros-buscar-isbn')
+
+        ol_book_resp = MagicMock(status_code=200, headers={})
+        ol_book_resp.json.return_value = {
+            'title': 'Dom Casmurro',
+            'isbn_13': ['9788535914849'],
+            'publishers': ['Companhia das Letras'],
+            'publish_date': '2009',
+            'authors': [{'key': '/authors/OL12345A'}],
+            'covers': [987654],
+        }
+        ol_author_resp = MagicMock(status_code=200, headers={})
+        ol_author_resp.json.return_value = {'name': 'Machado de Assis'}
+
+        # Cenário 2: Google Books retorna 429 (sem retentativa) -> Open Library funciona
+        cache.clear()
+        google_429 = MagicMock(status_code=429, headers={})
+        with patch(
+            'apps.arandu.dominio_publico.requests.get',
+            side_effect=[google_429, ol_book_resp, ol_author_resp],
+        ) as mock_get:
+            resp_429_fb = self.client.get(url, {'isbn': '9788535914849'})
+        self.assertEqual(resp_429_fb.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_429_fb.data['fonte'], 'Open Library')
+        self.assertEqual(resp_429_fb.data['titulo'], 'Dom Casmurro')
+        self.assertEqual(resp_429_fb.data['autores'], ['Machado de Assis'])
+        self.assertEqual(resp_429_fb.data['editora'], 'Companhia das Letras')
+        self.assertEqual(resp_429_fb.data['ano_publicacao'], 2009)
+        self.assertEqual(resp_429_fb.data['capa_url'], 'https://covers.openlibrary.org/b/id/987654-M.jpg')
+        self.assertEqual(mock_get.call_count, 3)
+
+        # Cenário 3: Google Books com erro DNS (esgota 2 retentativas) -> Open Library funciona
+        cache.clear()
+        with patch('apps.arandu.dominio_publico.time.sleep'), patch(
+            'apps.arandu.dominio_publico.requests.get',
+            side_effect=[
+                req_lib.ConnectionError('dns fail 1'),
+                req_lib.ConnectionError('dns fail 2'),
+                req_lib.ConnectionError('dns fail 3'),
+                ol_book_resp,
+                ol_author_resp,
+            ],
+        ):
+            resp_dns_fb = self.client.get(url, {'isbn': '9788535914849'})
+        self.assertEqual(resp_dns_fb.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_dns_fb.data['fonte'], 'Open Library')
+
+        # Cenário 4: Ambas as APIs indisponíveis -> 502 amigável
+        cache.clear()
+        with patch('apps.arandu.dominio_publico.time.sleep'), patch(
+            'apps.arandu.dominio_publico.requests.get',
+            side_effect=[
+                MagicMock(status_code=429, headers={}),
+                req_lib.ConnectionError('ol down 1'),
+                req_lib.ConnectionError('ol down 2'),
+                req_lib.ConnectionError('ol down 3'),
+            ],
+        ):
+            resp_down = self.client.get(url, {'isbn': '9788535914849'})
+        self.assertEqual(resp_down.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertIn('Google Books', resp_down.data['detail'])
+        self.assertIn('Open Library', resp_down.data['detail'])
+
+        # Cenário 6: Metadados incompletos na Open Library (sem capa, sem sinopse, sem autor)
+        cache.clear()
+        ol_parcial = MagicMock(status_code=200, headers={})
+        ol_parcial.json.return_value = {'title': 'Obra Sem Metadados Completos'}
+        with patch(
+            'apps.arandu.dominio_publico.requests.get',
+            side_effect=[MagicMock(status_code=429, headers={}), ol_parcial],
+        ):
+            resp_parcial = self.client.get(url, {'isbn': '9788535914849'})
+        self.assertEqual(resp_parcial.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_parcial.data['titulo'], 'Obra Sem Metadados Completos')
+        self.assertEqual(resp_parcial.data['autores'], [])
+        self.assertIsNone(resp_parcial.data['editora'])
+        self.assertIsNone(resp_parcial.data['capa_url'])
+
+
+    def test_busca_ia_rapida_cache_e_importacao_sob_demanda(self):
+        from unittest.mock import MagicMock, patch
+
+        from apps.arandu.dominio_publico import (
+            BUSCA_IA_CACHE_TTL_SECONDS,
+            _resolver_url_pdf_por_identificador,
+        )
+
+        self._autenticar('BIB-IA-01', self.bib_password)
+        url_busca = reverse('gestao-livros-buscar-dominio-publico')
+        url_publicar = reverse('gestao-livros-list')
+
+        # 1) Busca por Machado de Assis (1 única requisição ao advancedsearch.php)
+        # Inclui um item com identificador inválido/incompleto que deve ser ignorado sem perder os demais
+        search_machado = MagicMock(status_code=200, headers={})
+        search_machado.json.return_value = {
+            'response': {
+                'docs': [
+                    {'identifier': 'machado ok invalido', 'title': 'Incompleto'},
+                    {'identifier': 'machado-ok', 'title': 'Memórias Póstumas', 'creator': 'Machado de Assis', 'year': 1881},
+                ]
+            }
+        }
+
+        cache.clear()
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=search_machado) as mock_get:
+            resp1 = self.client.get(url_busca, {'q': 'Machado de Assis'})
+        self.assertEqual(resp1.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp1.data['resultados']), 1)
+        self.assertEqual(resp1.data['resultados'][0]['identificador'], 'machado-ok')
+        self.assertEqual(resp1.data['resultados'][0]['arquivo_url'], 'https://archive.org/details/machado-ok')
+        self.assertEqual(mock_get.call_count, 1)
+
+        # 2) Segunda busca com cache: 0 requisições HTTP
+        with patch('apps.arandu.dominio_publico.requests.get') as mock_cached:
+            resp2 = self.client.get(url_busca, {'q': 'Machado de Assis'})
+        self.assertEqual(resp2.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(resp2.data['resultados']), 1)
+        mock_cached.assert_not_called()
+
+        # 3) Busca por José de Alencar + verificação de TTL de 30 min
+        search_alencar = MagicMock(status_code=200, headers={})
+        search_alencar.json.return_value = {
+            'response': {'docs': [{'identifier': 'iracema-1865', 'title': 'Iracema', 'creator': 'José de Alencar', 'year': 1865}]}
+        }
+        with patch('apps.arandu.dominio_publico.cache.set', wraps=cache.set) as mock_cache_set, patch(
+            'apps.arandu.dominio_publico.requests.get',
+            return_value=search_alencar,
+        ):
+            resp_alencar = self.client.get(url_busca, {'q': 'José de Alencar'})
+        self.assertEqual(resp_alencar.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_alencar.data['resultados'][0]['identificador'], 'iracema-1865')
+        self.assertTrue(resp_alencar.data['resultados'][0]['autor_referencia_br'])
+        mock_cache_set.assert_called_with(
+            'arandu:ia_busca:jose_de_alencar:8',
+            resp_alencar.data['resultados'],
+            BUSCA_IA_CACHE_TTL_SECONDS,
+        )
+
+        # 4) Seleção/importação com nome de PDF contendo espaços/parênteses (codificação %20 sem erro de URL)
+        meta_espacos = MagicMock(status_code=200, headers={})
+        meta_espacos.json.return_value = {
+            'files': [{'name': 'Dom Casmurro (Machado).pdf', 'format': 'Text PDF', 'size': '2048'}]
+        }
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=meta_espacos):
+            url_resolvida = _resolver_url_pdf_por_identificador('dom-casmurro-1899')
+        self.assertEqual(
+            url_resolvida,
+            'https://archive.org/download/dom-casmurro-1899/Dom%20Casmurro%20%28Machado%29.pdf',
+        )
+
+        # 5) Importação completa via /details/<id> com PDF válido
+        pdf_resp = MagicMock(status_code=200, headers={'Content-Length': '24'})
+        pdf_resp.iter_content.return_value = [b'%PDF-1.4\n1 0 obj\n%%EOF\n']
+        with patch('apps.arandu.dominio_publico.requests.get', side_effect=[meta_espacos, pdf_resp]):
+            resp_pub = self.client.post(
+                url_publicar,
+                {
+                    'titulo': 'Dom Casmurro',
+                    'autores_nomes': ['Machado de Assis'],
+                    'categoria': str(self.categoria.id),
+                    'ano_publicacao': 1899,
+                    'dominio_publico': True,
+                    'ativo': True,
+                    'arquivo_url_externa': 'https://archive.org/details/dom-casmurro-1899',
+                },
+                format='json',
+            )
+        self.assertEqual(resp_pub.status_code, status.HTTP_201_CREATED)
+
+        # 6) Seleção de obra sem PDF válido (somente EPUB ou > 25MB) -> 400 claro
+        meta_sem_pdf = MagicMock(status_code=200, headers={})
+        meta_sem_pdf.json.return_value = {
+            'files': [{'name': 'livro.epub', 'format': 'EPUB', 'size': '20000'}]
+        }
+        with patch('apps.arandu.dominio_publico.requests.get', return_value=meta_sem_pdf):
+            resp_sem_pdf = self.client.post(
+                url_publicar,
+                {
+                    'titulo': 'Obra Sem PDF',
+                    'autores_nomes': ['Autor'],
+                    'categoria': str(self.categoria.id),
+                    'ano_publicacao': 1900,
+                    'dominio_publico': True,
+                    'ativo': True,
+                    'arquivo_url_externa': 'https://archive.org/details/obra-sem-pdf',
+                },
+                format='json',
+            )
+        self.assertEqual(resp_sem_pdf.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 7) Tentativa com URL de domínio não autorizado -> 400 (SSRF)
+        resp_ssrf = self.client.post(
+            url_publicar,
+            {
+                'titulo': 'Obra SSRF',
+                'autores_nomes': ['Autor'],
+                'categoria': str(self.categoria.id),
+                'ano_publicacao': 1900,
+                'dominio_publico': True,
+                'ativo': True,
+                'arquivo_url_externa': 'https://evil.com/livro.pdf',
+            },
+            format='json',
+        )
+        self.assertEqual(resp_ssrf.status_code, status.HTTP_400_BAD_REQUEST)

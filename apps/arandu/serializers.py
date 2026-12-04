@@ -9,6 +9,13 @@ from rest_framework import serializers
 from apps.contas.models import PerfilUsuario
 from apps.contas.permissions import obter_perfil_usuario
 
+from .dominio_publico import (
+    ErroIntegracaoDominioPublico,
+    baixar_capa_internet_archive,
+    baixar_pdf_internet_archive,
+    validar_url_capa_externa,
+    validar_url_internet_archive,
+)
 from .models import Autor, Avaliacao, Categoria, Editora, Emprestimo, Livro
 from .services import obter_max_renovacoes
 from .validators import detectar_formato_arquivo, validar_arquivo_digital, validar_isbn
@@ -387,6 +394,14 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
         write_only=True,
         help_text=_('Opcional: lista de nomes de autores para vincular/criar automaticamente.'),
     )
+    editora_nome = serializers.CharField(
+        max_length=150,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        write_only=True,
+        help_text=_('Opcional: nome da editora para vincular/criar automaticamente.'),
+    )
     isbn = serializers.CharField(
         max_length=20,
         required=False,
@@ -399,6 +414,18 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
         allow_null=True,
         validators=[validar_arquivo_digital],
     )
+    arquivo_url_externa = serializers.URLField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        write_only=True,
+    )
+    capa_url_externa = serializers.URLField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        write_only=True,
+    )
     quantidade_total = serializers.IntegerField(min_value=1, required=False, default=1)
     quantidade_disponivel = serializers.IntegerField(min_value=0, required=False)
 
@@ -409,12 +436,15 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
             'autores',
             'autores_nomes',
             'editora',
+            'editora_nome',
             'categoria',
             'isbn',
             'ano_publicacao',
             'sinopse',
             'capa',
+            'capa_url_externa',
             'arquivo_pdf',
+            'arquivo_url_externa',
             'quantidade_total',
             'quantidade_disponivel',
             'dominio_publico',
@@ -453,8 +483,25 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
         )
         arquivo = attrs.get('arquivo_pdf', serializers.empty)
 
+        arquivo_url_externa = (attrs.get('arquivo_url_externa') or '').strip()
+        capa_url_externa = (attrs.get('capa_url_externa') or '').strip()
+
+        if arquivo_url_externa:
+            try:
+                validar_url_internet_archive(arquivo_url_externa)
+            except ErroIntegracaoDominioPublico as exc:
+                raise serializers.ValidationError({'arquivo_url_externa': str(exc.message)})
+
+        if capa_url_externa:
+            try:
+                validar_url_capa_externa(capa_url_externa)
+            except ErroIntegracaoDominioPublico as exc:
+                raise serializers.ValidationError({'capa_url_externa': str(exc.message)})
+
         if arquivo is not serializers.empty and arquivo is not None:
             formato_resolvido = detectar_formato_arquivo(arquivo)
+        elif arquivo_url_externa:
+            formato_resolvido = Livro.FORMATO_PDF
         elif instance is not None:
             formato_resolvido = instance.formato
         else:
@@ -508,10 +555,51 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
         if autores_ids is not None or autores_nomes is not None:
             livro.autores.set(autores_finais)
 
+    def _aplicar_midias_externas(self, validated_data):
+        arquivo_url_externa = (validated_data.pop('arquivo_url_externa', None) or '').strip()
+        capa_url_externa = (validated_data.pop('capa_url_externa', None) or '').strip()
+        titulo = validated_data.get('titulo') or (self.instance.titulo if self.instance else 'obra')
+
+        if arquivo_url_externa and not validated_data.get('arquivo_pdf'):
+            try:
+                validated_data['arquivo_pdf'] = baixar_pdf_internet_archive(
+                    arquivo_url_externa,
+                    titulo_fallback=titulo,
+                )
+            except ErroIntegracaoDominioPublico as exc:
+                raise serializers.ValidationError({'arquivo_pdf': str(exc.message)})
+
+        if capa_url_externa and not validated_data.get('capa'):
+            try:
+                capa_baixada = baixar_capa_internet_archive(
+                    capa_url_externa,
+                    titulo_fallback=titulo,
+                )
+                if capa_baixada is not None:
+                    validated_data['capa'] = capa_baixada
+            except ErroIntegracaoDominioPublico:
+                pass
+
+    def _vincular_editora(self, validated_data):
+        if 'editora_nome' not in validated_data:
+            return
+        editora_nome = (validated_data.pop('editora_nome') or '').strip()
+        if validated_data.get('editora') is not None:
+            return
+        if not editora_nome:
+            validated_data['editora'] = None
+            return
+        editora = Editora.objects.filter(nome__iexact=editora_nome).first()
+        if editora is None:
+            editora = Editora.objects.create(nome=editora_nome)
+        validated_data['editora'] = editora
+
     @transaction.atomic
     def create(self, validated_data):
         autores_ids = validated_data.pop('autores', None)
         autores_nomes = validated_data.pop('autores_nomes', None)
+        self._vincular_editora(validated_data)
+        self._aplicar_midias_externas(validated_data)
 
         request = self.context.get('request')
         perfil = obter_perfil_usuario(getattr(request, 'user', None)) if request else None
@@ -526,6 +614,8 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         autores_ids = validated_data.pop('autores', None)
         autores_nomes = validated_data.pop('autores_nomes', None)
+        self._vincular_editora(validated_data)
+        self._aplicar_midias_externas(validated_data)
 
         for campo, valor in validated_data.items():
             setattr(instance, campo, valor)
