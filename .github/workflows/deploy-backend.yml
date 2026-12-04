@@ -29,9 +29,9 @@ jobs:
             --comment "Deploy backend Arandu na EC2" \
             --parameters 'commands=[
               "set -e",
+              "sudo -u ec2-user -H git -C /srv/arandu/backend fetch origin main",
+              "sudo -u ec2-user -H git -C /srv/arandu/backend checkout main",
+              "sudo -u ec2-user -H git -C /srv/arandu/backend pull --ff-only origin main",
               "cd /srv/arandu/backend",
-              "git fetch origin main",
-              "git checkout main",
-              "git pull --ff-only origin main",
               "docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build"
             ]'
