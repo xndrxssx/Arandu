@@ -11,7 +11,7 @@ from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import filters, mixins, status, viewsets
 
 try:
@@ -43,6 +43,7 @@ from .serializers import (
     LivroGestaoWriteSerializer,
     LivroListSerializer,
 )
+from .isbn import ErroConsultaIsbn, consultar_isbn_brasilapi
 from .services import (
     ErroRegraEmprestimo,
     devolver_emprestimo,
@@ -635,6 +636,29 @@ class LivroGestaoViewSet(
         livro_anotado = self.get_queryset().get(pk=livro.pk)
         dados = LivroGestaoSerializer(livro_anotado, context=self.get_serializer_context()).data
         return Response(dados, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=['Gestão — Acervo'],
+        summary='Consulta metadados bibliográficos por ISBN via BrasilAPI',
+        parameters=[
+            OpenApiParameter(
+                name='isbn',
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description='Código ISBN-10 ou ISBN-13 (com ou sem hífens).',
+            ),
+        ],
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    @action(detail=False, methods=['get'], url_path='buscar-isbn')
+    def buscar_isbn(self, request):
+        isbn = request.query_params.get('isbn', '')
+        try:
+            metadados = consultar_isbn_brasilapi(isbn)
+        except ErroConsultaIsbn as exc:
+            return Response({'detail': exc.detail}, status=exc.status_code)
+        return Response(metadados, status=status.HTTP_200_OK)
 
 
 class GestaoResumoView(APIView):
