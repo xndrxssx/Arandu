@@ -1718,3 +1718,155 @@ class DominioPublicoIntegracaoTests(APITestCase):
             format='json',
         )
         self.assertEqual(resp_ssrf.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class AcervoPublicoESessaoAnonimaTests(APITestCase):
+    """Testes da API pública externa (/api/publico/acervo/) e sessões anônimas (request.session)."""
+
+    def setUp(self):
+        cache.clear()
+        self.categoria_lit = Categoria.objects.create(nome='Literatura Brasileira')
+        self.categoria_cie = Categoria.objects.create(nome='Ciências')
+        self.autor_machado = Autor.objects.create(nome='Machado de Assis')
+        self.autor_clarice = Autor.objects.create(nome='Clarice Lispector')
+        self.editora = Editora.objects.create(nome='Editora Arandu')
+
+        self.livro_publico = Livro.objects.create(
+            titulo='Dom Casmurro',
+            categoria=self.categoria_lit,
+            editora=self.editora,
+            isbn='9788535914849',
+            ano_publicacao=1899,
+            sinopse='Clássico brasileiro em domínio público.',
+            formato=Livro.FORMATO_PDF,
+            dominio_publico=True,
+            quantidade_total=1,
+            quantidade_disponivel=1,
+            ativo=True,
+        )
+        self.livro_publico.autores.add(self.autor_machado)
+
+        self.livro_aluguel = Livro.objects.create(
+            titulo='A Hora da Estrela',
+            categoria=self.categoria_lit,
+            editora=self.editora,
+            isbn='9788532530783',
+            ano_publicacao=1977,
+            sinopse='Romance de Clarice Lispector.',
+            formato=Livro.FORMATO_PDF,
+            dominio_publico=False,
+            quantidade_total=2,
+            quantidade_disponivel=2,
+            ativo=True,
+        )
+        self.livro_aluguel.autores.add(self.autor_clarice)
+
+        self.livro_oculto = Livro.objects.create(
+            titulo='Rascunho Interno',
+            categoria=self.categoria_cie,
+            ano_publicacao=2025,
+            dominio_publico=False,
+            quantidade_total=1,
+            quantidade_disponivel=1,
+            ativo=False,
+        )
+
+    def test_acervo_publico_responde_sem_autenticacao_e_nao_expoe_dados_privados(self):
+        url = reverse('publico-acervo-list')
+        resp = self.client.get(url)
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['count'], 2)
+        self.assertEqual(resp.data['current_page'], 1)
+        self.assertIn('total_pages', resp.data)
+        self.assertIn('results', resp.data)
+        self.assertIn('sessao', resp.data)
+
+        titulos = [item['titulo'] for item in resp.data['results']]
+        self.assertIn('Dom Casmurro', titulos)
+        self.assertIn('A Hora da Estrela', titulos)
+        self.assertNotIn('Rascunho Interno', titulos)
+
+        campos_privados = {
+            'arquivo_pdf',
+            'nome_arquivo',
+            'tamanho_arquivo',
+            'cadastrado_por',
+            'cadastrado_por_nome',
+            'meu_emprestimo',
+            'minha_avaliacao',
+            'total_acessos',
+        }
+        for item in resp.data['results']:
+            self.assertTrue(campos_privados.isdisjoint(set(item.keys())))
+
+        # Filtros e busca funcionam sem autenticação
+        resp_filtrado = self.client.get(url, {'dominio_publico': 'true', 'search': 'Machado'})
+        self.assertEqual(resp_filtrado.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_filtrado.data['count'], 1)
+        self.assertEqual(resp_filtrado.data['results'][0]['titulo'], 'Dom Casmurro')
+
+    def test_detalhe_acervo_publico_retorna_sinopse_e_oculta_obra_inativa(self):
+        url_ativo = reverse('publico-acervo-detail', kwargs={'pk': self.livro_publico.pk})
+        resp = self.client.get(url_ativo)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data['titulo'], 'Dom Casmurro')
+        self.assertEqual(resp.data['sinopse'], 'Clássico brasileiro em domínio público.')
+        self.assertNotIn('arquivo_pdf', resp.data)
+
+        url_oculto = reverse('publico-acervo-detail', kwargs={'pk': self.livro_oculto.pk})
+        resp_oculto = self.client.get(url_oculto)
+        self.assertEqual(resp_oculto.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_sessao_anonima_persiste_buscas_filtros_visualizacoes_e_limpeza(self):
+        url_list = reverse('publico-acervo-list')
+        url_detail = reverse('publico-acervo-detail', kwargs={'pk': self.livro_publico.pk})
+        url_sessao = reverse('publico-acervo-sessao')
+
+        # 1) Primeira consulta anônima cria sessão (cookie sessionid) e grava busca + filtros
+        resp1 = self.client.get(url_list, {'search': 'Machado', 'dominio_publico': 'true'})
+        self.assertEqual(resp1.status_code, status.HTTP_200_OK)
+        self.assertIn('sessionid', resp1.cookies)
+        self.assertTrue(resp1.data['sessao']['anonima'])
+        self.assertEqual(resp1.data['sessao']['total_consultas'], 1)
+        self.assertEqual(resp1.data['sessao']['ultimas_buscas'], ['Machado'])
+        self.assertEqual(resp1.data['sessao']['ultimos_filtros'], {'dominio_publico': 'true'})
+
+        # 2) Novas buscas acumulam na mesma sessão anônima (com deduplicação e limite de 5)
+        for termo in ['Clarice', 'machado', 'Literatura', 'Romance', 'Poesia', 'Ciência']:
+            resp_busca = self.client.get(url_list, {'search': termo})
+            self.assertEqual(resp_busca.status_code, status.HTTP_200_OK)
+
+        # 3) Visualizar detalhe registra obra em obras_visualizadas
+        resp_detalhe = self.client.get(url_detail)
+        self.assertEqual(resp_detalhe.status_code, status.HTTP_200_OK)
+
+        # 4) GET /api/publico/acervo/sessao/ retorna estado acumulado sem incrementar total_consultas
+        resp_sessao = self.client.get(url_sessao)
+        self.assertEqual(resp_sessao.status_code, status.HTTP_200_OK)
+        self.assertTrue(resp_sessao.data['anonima'])
+        self.assertEqual(resp_sessao.data['total_consultas'], 8)
+        self.assertEqual(
+            resp_sessao.data['ultimas_buscas'],
+            ['Ciência', 'Poesia', 'Romance', 'Literatura', 'machado'],
+        )
+        self.assertEqual(resp_sessao.data['obras_visualizadas'], [str(self.livro_publico.pk)])
+        self.assertIn('arandu_acervo_publico', self.client.session)
+
+        # 5) DELETE /api/publico/acervo/sessao/ limpa o histórico da sessão anônima
+        resp_clear = self.client.delete(url_sessao)
+        self.assertEqual(resp_clear.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_clear.data['total_consultas'], 0)
+        self.assertEqual(resp_clear.data['ultimas_buscas'], [])
+        self.assertEqual(resp_clear.data['ultimos_filtros'], {})
+        self.assertEqual(resp_clear.data['obras_visualizadas'], [])
+        self.assertNotIn('arandu_acervo_publico', self.client.session)
+
+    def test_schema_e_docs_publicos_incluem_endpoint_acervo_publico(self):
+        resp_docs = self.client.get(reverse('api-docs'))
+        self.assertEqual(resp_docs.status_code, status.HTTP_200_OK)
+
+        resp_schema = self.client.get(reverse('api-schema'))
+        self.assertEqual(resp_schema.status_code, status.HTTP_200_OK)
+        self.assertIn(b'/api/publico/acervo/', resp_schema.content)
+

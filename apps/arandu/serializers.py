@@ -738,3 +738,71 @@ class EmprestimoCreateSerializer(serializers.Serializer):
         allow_null=True,
         max_length=1000,
     )
+
+
+class AcervoPublicoListSerializer(serializers.ModelSerializer):
+    """Serializer público do acervo para consumo externo (somente metadados públicos)."""
+
+    autores = AutorResumoSerializer(many=True, read_only=True)
+    categoria = CategoriaResumoSerializer(read_only=True)
+    editora = EditoraResumoSerializer(read_only=True)
+    formato_display = serializers.CharField(source='get_formato_display', read_only=True)
+    disponivel = serializers.BooleanField(read_only=True)
+    nota_media = serializers.SerializerMethodField()
+    total_avaliacoes = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Livro
+        fields = [
+            'id',
+            'titulo',
+            'autores',
+            'categoria',
+            'editora',
+            'isbn',
+            'ano_publicacao',
+            'capa',
+            'formato',
+            'formato_display',
+            'disponivel',
+            'dominio_publico',
+            'nota_media',
+            'total_avaliacoes',
+            'criado_em',
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.FloatField(allow_null=True))
+    def get_nota_media(self, obj):
+        media = getattr(obj, 'nota_media', None)
+        if media is None:
+            return None
+        return round(float(media), 2)
+
+    @extend_schema_field(serializers.IntegerField)
+    def get_total_avaliacoes(self, obj):
+        if hasattr(obj, 'total_avaliacoes'):
+            return int(obj.total_avaliacoes or 0)
+        return obj.avaliacoes.count()
+
+
+class AcervoPublicoDetailSerializer(AcervoPublicoListSerializer):
+    """Detalhes públicos de uma obra ativa do acervo (sem arquivos privados ou dados pessoais)."""
+
+    class Meta(AcervoPublicoListSerializer.Meta):
+        fields = AcervoPublicoListSerializer.Meta.fields + [
+            'sinopse',
+            'atualizado_em',
+        ]
+        read_only_fields = fields
+
+
+class SessaoAnonimaAcervoSerializer(serializers.Serializer):
+    """Resumo do estado de navegação armazenado em request.session para visitantes anônimos."""
+
+    anonima = serializers.BooleanField(read_only=True)
+    total_consultas = serializers.IntegerField(read_only=True)
+    ultimas_buscas = serializers.ListField(child=serializers.CharField(), read_only=True)
+    ultimos_filtros = serializers.DictField(child=serializers.CharField(), read_only=True)
+    obras_visualizadas = serializers.ListField(child=serializers.CharField(), read_only=True)
+
