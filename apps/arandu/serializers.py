@@ -1,6 +1,7 @@
 import os
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema_field
@@ -21,6 +22,24 @@ from .services import obter_max_renovacoes
 from .validators import detectar_formato_arquivo, validar_arquivo_digital, validar_isbn
 
 
+def _serializar_categorias_livro(obj):
+    """Retorna lista deduplicada de categorias da obra com a categoria principal primeiro."""
+    categorias = []
+    vistos = set()
+
+    principal = getattr(obj, 'categoria', None)
+    if principal is not None:
+        categorias.append(principal)
+        vistos.add(principal.pk)
+
+    for cat in obj.categorias.all():
+        if cat.pk not in vistos:
+            categorias.append(cat)
+            vistos.add(cat.pk)
+
+    return CategoriaResumoSerializer(categorias, many=True).data
+
+
 class CategoriaResumoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Categoria
@@ -39,7 +58,12 @@ class CategoriaSerializer(serializers.ModelSerializer):
     def get_total_livros(self, obj):
         if hasattr(obj, 'total_livros'):
             return int(obj.total_livros or 0)
-        return obj.livros.filter(ativo=True).count()
+        return (
+            Livro.objects.filter(ativo=True)
+            .filter(Q(categoria=obj) | Q(categorias=obj))
+            .distinct()
+            .count()
+        )
 
     def validate_nome(self, value):
         nome = value.strip()
@@ -71,7 +95,12 @@ class AutorSerializer(serializers.ModelSerializer):
     def get_total_livros(self, obj):
         if hasattr(obj, 'total_livros'):
             return int(obj.total_livros or 0)
-        return obj.livros.filter(ativo=True).count()
+        return (
+            Livro.objects.filter(ativo=True)
+            .filter(Q(categoria=obj) | Q(categorias=obj))
+            .distinct()
+            .count()
+        )
 
     def validate_nome(self, value):
         nome = value.strip()
@@ -98,7 +127,12 @@ class EditoraSerializer(serializers.ModelSerializer):
     def get_total_livros(self, obj):
         if hasattr(obj, 'total_livros'):
             return int(obj.total_livros or 0)
-        return obj.livros.filter(ativo=True).count()
+        return (
+            Livro.objects.filter(ativo=True)
+            .filter(Q(categoria=obj) | Q(categorias=obj))
+            .distinct()
+            .count()
+        )
 
     def validate_nome(self, value):
         nome = value.strip()
@@ -177,6 +211,7 @@ class LivroListSerializer(serializers.ModelSerializer):
 
     autores = AutorResumoSerializer(many=True, read_only=True)
     categoria = CategoriaResumoSerializer(read_only=True)
+    categorias = serializers.SerializerMethodField()
     editora = EditoraResumoSerializer(read_only=True)
     formato_display = serializers.CharField(source='get_formato_display', read_only=True)
     disponivel = serializers.BooleanField(read_only=True)
@@ -196,6 +231,7 @@ class LivroListSerializer(serializers.ModelSerializer):
             'titulo',
             'autores',
             'categoria',
+            'categorias',
             'editora',
             'isbn',
             'ano_publicacao',
@@ -238,6 +274,10 @@ class LivroListSerializer(serializers.ModelSerializer):
             .order_by('-data_emprestimo')
             .first()
         )
+
+    @extend_schema_field(CategoriaResumoSerializer(many=True))
+    def get_categorias(self, obj):
+        return _serializar_categorias_livro(obj)
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_nome_arquivo(self, obj):
@@ -383,6 +423,16 @@ class LivroGestaoSerializer(LivroListSerializer):
 class LivroGestaoWriteSerializer(serializers.ModelSerializer):
     """Cadastro e edição (multipart/form-data ou JSON) de obras pelo bibliotecário."""
 
+    categoria = serializers.PrimaryKeyRelatedField(
+        queryset=Categoria.objects.all(),
+        required=False,
+    )
+    categorias = serializers.PrimaryKeyRelatedField(
+        queryset=Categoria.objects.all(),
+        many=True,
+        required=False,
+        help_text=_('Lista de categorias/gêneros da obra (permite mais de uma).'),
+    )
     autores = serializers.PrimaryKeyRelatedField(
         queryset=Autor.objects.all(),
         many=True,
@@ -438,6 +488,7 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
             'editora',
             'editora_nome',
             'categoria',
+            'categorias',
             'isbn',
             'ano_publicacao',
             'sinopse',
@@ -477,6 +528,23 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         instance = self.instance
+
+        categorias_enviadas = attrs.get('categorias', serializers.empty)
+        categoria_enviada = attrs.get('categoria', serializers.empty)
+
+        if categorias_enviadas is not serializers.empty:
+            if len(categorias_enviadas) == 0:
+                raise serializers.ValidationError({
+                    'categorias': _('Selecione pelo menos uma categoria para a obra.'),
+                })
+            if categoria_enviada is serializers.empty:
+                if instance is None or instance.categoria not in categorias_enviadas:
+                    attrs['categoria'] = categorias_enviadas[0]
+        elif instance is None and categoria_enviada is serializers.empty:
+            raise serializers.ValidationError({
+                'categoria': _('Selecione pelo menos uma categoria para a obra.'),
+            })
+
         dominio_publico = attrs.get(
             'dominio_publico',
             instance.dominio_publico if instance is not None else False,
@@ -594,10 +662,26 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
             editora = Editora.objects.create(nome=editora_nome)
         validated_data['editora'] = editora
 
+    def _vincular_categorias(self, livro, categorias_lista):
+        if categorias_lista is not None:
+            finais = []
+            vistos = set()
+            if livro.categoria_id is not None:
+                finais.append(livro.categoria)
+                vistos.add(livro.categoria_id)
+            for cat in categorias_lista:
+                if cat.pk not in vistos:
+                    finais.append(cat)
+                    vistos.add(cat.pk)
+            livro.categorias.set(finais)
+        elif livro.categoria_id is not None:
+            livro.categorias.add(livro.categoria)
+
     @transaction.atomic
     def create(self, validated_data):
         autores_ids = validated_data.pop('autores', None)
         autores_nomes = validated_data.pop('autores_nomes', None)
+        categorias_lista = validated_data.pop('categorias', None)
         self._vincular_editora(validated_data)
         self._aplicar_midias_externas(validated_data)
 
@@ -608,12 +692,14 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
 
         livro = Livro.objects.create(**validated_data)
         self._vincular_autores(livro, autores_ids, autores_nomes)
+        self._vincular_categorias(livro, categorias_lista)
         return livro
 
     @transaction.atomic
     def update(self, instance, validated_data):
         autores_ids = validated_data.pop('autores', None)
         autores_nomes = validated_data.pop('autores_nomes', None)
+        categorias_lista = validated_data.pop('categorias', None)
         self._vincular_editora(validated_data)
         self._aplicar_midias_externas(validated_data)
 
@@ -622,6 +708,7 @@ class LivroGestaoWriteSerializer(serializers.ModelSerializer):
         instance.save()
 
         self._vincular_autores(instance, autores_ids, autores_nomes)
+        self._vincular_categorias(instance, categorias_lista)
         return instance
 
 
@@ -640,6 +727,7 @@ class EmprestimoLivroDetalhesSerializer(serializers.ModelSerializer):
 
     autores = AutorResumoSerializer(many=True, read_only=True)
     categoria = CategoriaResumoSerializer(read_only=True)
+    categorias = serializers.SerializerMethodField()
     editora = EditoraResumoSerializer(read_only=True)
     formato_display = serializers.CharField(source='get_formato_display', read_only=True)
 
@@ -650,6 +738,7 @@ class EmprestimoLivroDetalhesSerializer(serializers.ModelSerializer):
             'titulo',
             'autores',
             'categoria',
+            'categorias',
             'editora',
             'capa',
             'formato',
@@ -659,6 +748,10 @@ class EmprestimoLivroDetalhesSerializer(serializers.ModelSerializer):
             'quantidade_total',
         ]
         read_only_fields = fields
+
+    @extend_schema_field(CategoriaResumoSerializer(many=True))
+    def get_categorias(self, obj):
+        return _serializar_categorias_livro(obj)
 
 
 class EmprestimoUsuarioDetalhesSerializer(serializers.ModelSerializer):
@@ -745,6 +838,7 @@ class AcervoPublicoListSerializer(serializers.ModelSerializer):
 
     autores = AutorResumoSerializer(many=True, read_only=True)
     categoria = CategoriaResumoSerializer(read_only=True)
+    categorias = serializers.SerializerMethodField()
     editora = EditoraResumoSerializer(read_only=True)
     formato_display = serializers.CharField(source='get_formato_display', read_only=True)
     disponivel = serializers.BooleanField(read_only=True)
@@ -758,6 +852,7 @@ class AcervoPublicoListSerializer(serializers.ModelSerializer):
             'titulo',
             'autores',
             'categoria',
+            'categorias',
             'editora',
             'isbn',
             'ano_publicacao',
@@ -771,6 +866,10 @@ class AcervoPublicoListSerializer(serializers.ModelSerializer):
             'criado_em',
         ]
         read_only_fields = fields
+
+    @extend_schema_field(CategoriaResumoSerializer(many=True))
+    def get_categorias(self, obj):
+        return _serializar_categorias_livro(obj)
 
     @extend_schema_field(serializers.FloatField(allow_null=True))
     def get_nota_media(self, obj):

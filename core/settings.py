@@ -106,8 +106,8 @@ SPECTACULAR_SETTINGS = {
     'COMPONENT_SPLIT_REQUEST': True,
 }
 
-# CORS headers exposed to the frontend (e.g. PDF download filename)
-CORS_EXPOSE_HEADERS = ['Content-Disposition']
+# CORS headers exposed to the frontend (e.g. PDF download filename and streaming progress)
+CORS_EXPOSE_HEADERS = ['Content-Disposition', 'Content-Length']
 
 # URL base do Frontend (usada para montar links nos e-mails transacionais)
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').rstrip('/')

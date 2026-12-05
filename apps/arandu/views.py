@@ -91,7 +91,7 @@ def _construir_queryset_catalogo(request, incluir_minha_avaliacao=False):
         output_field=IntegerField(),
     )
 
-    prefetches = ['autores']
+    prefetches = ['autores', 'categorias']
     perfil = obter_perfil_usuario(getattr(request, 'user', None))
     if perfil is not None:
         prefetches.append(
@@ -459,8 +459,17 @@ class CategoriaViewSet(
     ordering = ['nome']
 
     def get_queryset(self):
+        total_livros_subquery = Subquery(
+            Livro.objects.filter(ativo=True)
+            .filter(Q(categoria=OuterRef('pk')) | Q(categorias=OuterRef('pk')))
+            .order_by()
+            .values('ativo')
+            .annotate(total=Count('id', distinct=True))
+            .values('total')[:1],
+            output_field=IntegerField(),
+        )
         return Categoria.objects.annotate(
-            total_livros=Count('livros', filter=Q(livros__ativo=True), distinct=True)
+            total_livros=Coalesce(total_livros_subquery, Value(0))
         ).order_by('nome')
 
 
@@ -555,7 +564,7 @@ def _construir_queryset_gestao_livros():
     return (
         Livro.objects.all()
         .select_related('categoria', 'editora', 'cadastrado_por')
-        .prefetch_related('autores')
+        .prefetch_related('autores', 'categorias')
         .annotate(
             nota_media=nota_media_subquery,
             total_avaliacoes=Coalesce(total_avaliacoes_subquery, Value(0)),
@@ -1019,7 +1028,7 @@ def _construir_queryset_acervo_publico():
     return (
         Livro.objects.filter(ativo=True)
         .select_related('categoria', 'editora')
-        .prefetch_related('autores')
+        .prefetch_related('autores', 'categorias')
         .annotate(
             nota_media=nota_media_subquery,
             total_avaliacoes=Coalesce(total_avaliacoes_subquery, Value(0)),

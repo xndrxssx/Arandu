@@ -46,7 +46,7 @@ def queryset_emprestimos_detalhados():
         'livro',
         'livro__categoria',
         'livro__editora',
-    ).prefetch_related('livro__autores')
+    ).prefetch_related('livro__autores', 'livro__categorias')
 
 
 def sincronizar_atrasos(usuario=None, livro=None):

@@ -148,15 +148,15 @@ class LivroAdmin(admin.ModelAdmin):
         'dominio_publico',
         'ativo',
     )
-    list_filter = ('categoria', 'formato', 'dominio_publico', 'ativo', 'ano_publicacao', 'criado_em')
+    list_filter = ('categoria', 'categorias', 'formato', 'dominio_publico', 'ativo', 'ano_publicacao', 'criado_em')
     search_fields = ('titulo', 'autores__nome', 'isbn', 'sinopse')
     readonly_fields = ('id', 'formato', 'criado_em', 'atualizado_em')
-    autocomplete_fields = ['categoria', 'editora', 'autores', 'cadastrado_por']
+    autocomplete_fields = ['categoria', 'categorias', 'editora', 'autores', 'cadastrado_por']
     fieldsets = (
         (
             'Identificação da Obra',
             {
-                'fields': ('titulo', 'autores', 'categoria', 'editora', 'isbn', 'ano_publicacao', 'sinopse'),
+                'fields': ('titulo', 'autores', 'categoria', 'categorias', 'editora', 'isbn', 'ano_publicacao', 'sinopse'),
             },
         ),
         (
@@ -186,6 +186,11 @@ class LivroAdmin(admin.ModelAdmin):
         if isinstance(getattr(db_field, 'storage', None), PrivateMediaStorage):
             kwargs['widget'] = PrivateAdminFileWidget
         return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        if form.instance.categoria_id:
+            form.instance.categorias.add(form.instance.categoria_id)
 
     @admin.action(description='Ativar obras selecionadas no catálogo')
     def ativar_obras(self, request, queryset):
