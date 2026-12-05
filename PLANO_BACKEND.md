@@ -235,12 +235,12 @@ Todas as listagens usam `page_size=12` (ajustável via `?page_size=`, máximo `5
   - [x] Implementar `GET /api/gestao/resumo/` em 1 consulta SQL agregada (`total_obras`, `obras_ativas`, `emprestimos_ativos`, `em_atraso`, `total_leituras`, `total_downloads`, `total_alunos`).
 - **Critério de aceite:** Upload rejeita `.txt` renomeado para `.pdf` (magic bytes `%PDF-`), rejeita `.epub` em aluguel temporário, aceita PDF/EPUB válido em `private_media/` e permite ativar/ocultar obra via `PATCH`.
 
-#### T3.3 — Integração com API Externa por ISBN *(Requisito Desejável)*
+#### T3.3 — Integração com API Externa por ISBN *(Requisito Desejável)* — ✅ CONCLUÍDA
 - **Branch:** `feat/arandu-busca-isbn`
-- **Arquivos:** `apps/arandu/{integrations.py,views.py}`
+- **Arquivos:** `apps/arandu/{isbn.py,dominio_publico.py,views.py,tests_isbn.py,tests.py}`
 - **Escopo:**
-  - [ ] Implementar `GET /api/gestao/livros/buscar-isbn/<isbn>/` consultando Open Library API com fallback para Google Books API (`timeout=5s`).
-  - [ ] Normalizar resposta JSON (`titulo`, `autores`, `editora`, `ano_publicacao`, `sinopse`, `capa_url`) e tratar erros de rede/404 sem erro 500.
+  - [x] Implementar `GET /api/gestao/livros/buscar-isbn/?isbn=...` consultando BrasilAPI com fallback para Google Books API e Open Library API.
+  - [x] Normalizar resposta JSON (`titulo`, `autores`, `editora`, `ano_publicacao`, `sinopse`, `capa_url`) e tratar erros de rede/404 sem erro 500.
 - **Critério de aceite:** ISBN real retorna dados preenchidos; ISBN inválido retorna `400` e não encontrado retorna `404`.
 
 ---
@@ -267,9 +267,9 @@ Todas as listagens usam `page_size=12` (ajustável via `?page_size=`, máximo `5
 
 #### T4.3 — API Pública, Sessão Anônima, i18n e Comprovante Django *(Desejáveis + Requisitos Django)*
 - **Branch:** `feat/arandu-publico-i18n`
-- **Arquivos:** `apps/arandu/views.py`, `apps/templates/arandu/comprovante_emprestimo.html`, `locale/`
+- **Arquivos:** `apps/arandu/{serializers.py,views.py,urls.py,tests.py}`, `apps/templates/arandu/comprovante_emprestimo.html`, `locale/`
 - **Escopo:**
-  - [ ] Expor `GET /api/publico/acervo/` (público, paginado, grava últimas buscas em `request.session`).
+  - [x] Expor `GET /api/publico/acervo/` (e detalhes `/api/publico/acervo/<uuid>/` + `/api/publico/acervo/sessao/`, público, paginado, grava últimas buscas, filtros e obras visualizadas em `request.session`).
   - [ ] Marcar mensagens de erro/validação da API com `gettext_lazy` e compilar traduções `pt-br` / `en` (ativadas via `Accept-Language`).
   - [ ] Criar rota simples de comprovante de empréstimo renderizado via Django Template usando `django.contrib.humanize`.
 - **Critério de aceite:** `Accept-Language: en` retorna erros traduzidos em inglês; `/api/publico/acervo/` responde sem autenticação e registra sessão anônima.
@@ -383,7 +383,7 @@ flowchart LR
 - [x] Humanização (`django.contrib.humanize` nos e-mails HTML — Épico 2; comprovante na T4.3)
 - [x] Framework de Mensagens (`django.contrib.messages` no Admin — T5.1)
 - [x] Paginação (`AranduPagination` configurada em `core/pagination.py` — Épico 1)
-- [ ] *(Desejável)* Consumir API REST externa (Open Library / Google Books por ISBN)
-- [ ] *(Desejável)* Fornecer API para consumo externo (`/api/publico/acervo/` + `/api/docs/` — `/api/docs/` já pronto)
-- [ ] *(Desejável)* Internacionalização (`pt-br` / `en`) *(`LocaleMiddleware` e `LANGUAGES` prontos; traduções na T4.3)*
-- [ ] *(Desejável)* Sessões anônimas (`request.session` em `/api/publico/acervo/`)
+- [x] *(Desejável)* Consumir API REST externa (BrasilAPI + Google Books / Open Library por ISBN + Internet Archive)
+- [x] *(Desejável)* Fornecer API para consumo externo (`/api/publico/acervo/` + `/api/docs/` + `/api/schema/`)
+- [ ] *(Desejável)* Internacionalização (`pt-br` / `en`) *(`LocaleMiddleware` e `LANGUAGES` prontos; traduções pendentes)*
+- [x] *(Desejável)* Sessões anônimas (`request.session` em `/api/publico/acervo/` e `/api/publico/acervo/sessao/`)

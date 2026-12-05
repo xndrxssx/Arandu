@@ -20,12 +20,13 @@ except ImportError:  # pragma: no cover
     ClientError = None
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.contas.models import PerfilUsuario
 from apps.contas.permissions import IsBibliotecario, IsUsuarioAtivo, obter_perfil_usuario
+from core.pagination import AranduPagination
 
 from .dominio_publico import (
     AUTORES_BRASILEIROS_REFERENCIA,
@@ -36,6 +37,8 @@ from .dominio_publico import (
 from .filters import EmprestimoFilter, EmprestimoGestaoFilter, LivroFilter, LivroGestaoFilter
 from .models import Autor, Avaliacao, Categoria, Editora, Emprestimo, Livro, RegistroAcesso
 from .serializers import (
+    AcervoPublicoDetailSerializer,
+    AcervoPublicoListSerializer,
     AutorSerializer,
     AvaliacaoCreateUpdateSerializer,
     AvaliacaoSerializer,
@@ -48,6 +51,7 @@ from .serializers import (
     LivroGestaoSerializer,
     LivroGestaoWriteSerializer,
     LivroListSerializer,
+    SessaoAnonimaAcervoSerializer,
 )
 from .isbn import ErroConsultaIsbn, consultar_isbn_brasilapi
 from .services import (
@@ -975,3 +979,264 @@ class EmprestimoGestaoViewSet(
     def retrieve(self, request, *args, **kwargs):
         sincronizar_atrasos()
         return super().retrieve(request, *args, **kwargs)
+
+
+SESSAO_ACERVO_PUBLICO_KEY = 'arandu_acervo_publico'
+MAX_ULTIMAS_BUSCAS_SESSAO = 5
+MAX_OBRAS_VISUALIZADAS_SESSAO = 10
+MAX_TAMANHO_VALOR_SESSAO = 100
+FILTROS_SESSAO_PUBLICA = (
+    'categoria',
+    'dominio_publico',
+    'disponivel',
+    'formato',
+    'autor',
+    'editora',
+    'ano_publicacao',
+    'ordering',
+)
+
+
+def _construir_queryset_acervo_publico():
+    """Queryset público otimizado (somente obras ativas, sem dados privados ou de usuários)."""
+    nota_media_subquery = Subquery(
+        Avaliacao.objects.filter(livro=OuterRef('pk'))
+        .order_by()
+        .values('livro')
+        .annotate(media=Avg('nota'))
+        .values('media')[:1],
+        output_field=FloatField(),
+    )
+    total_avaliacoes_subquery = Subquery(
+        Avaliacao.objects.filter(livro=OuterRef('pk'))
+        .order_by()
+        .values('livro')
+        .annotate(total=Count('id'))
+        .values('total')[:1],
+        output_field=IntegerField(),
+    )
+
+    return (
+        Livro.objects.filter(ativo=True)
+        .select_related('categoria', 'editora')
+        .prefetch_related('autores')
+        .annotate(
+            nota_media=nota_media_subquery,
+            total_avaliacoes=Coalesce(total_avaliacoes_subquery, Value(0)),
+        )
+        .order_by('titulo')
+    )
+
+
+def _ler_estado_sessao_publica(request):
+    dados = request.session.get(SESSAO_ACERVO_PUBLICO_KEY)
+    if not isinstance(dados, dict):
+        dados = {}
+
+    ultimas_buscas = [
+        str(item) for item in dados.get('ultimas_buscas', []) if isinstance(item, str)
+    ][:MAX_ULTIMAS_BUSCAS_SESSAO]
+
+    filtros_brutos = dados.get('ultimos_filtros')
+    ultimos_filtros = (
+        {
+            str(k): str(v)
+            for k, v in filtros_brutos.items()
+            if k in FILTROS_SESSAO_PUBLICA and isinstance(v, str)
+        }
+        if isinstance(filtros_brutos, dict)
+        else {}
+    )
+
+    obras_visualizadas = [
+        str(item) for item in dados.get('obras_visualizadas', []) if isinstance(item, str)
+    ][:MAX_OBRAS_VISUALIZADAS_SESSAO]
+
+    try:
+        total_consultas = max(0, int(dados.get('total_consultas', 0)))
+    except (TypeError, ValueError):
+        total_consultas = 0
+
+    return {
+        'total_consultas': total_consultas,
+        'ultimas_buscas': ultimas_buscas,
+        'ultimos_filtros': ultimos_filtros,
+        'obras_visualizadas': obras_visualizadas,
+    }
+
+
+def _serializar_sessao_publica(request, estado):
+    user = getattr(request, 'user', None)
+    anonima = not bool(user and user.is_authenticated)
+    return {
+        'anonima': anonima,
+        'total_consultas': estado['total_consultas'],
+        'ultimas_buscas': estado['ultimas_buscas'],
+        'ultimos_filtros': estado['ultimos_filtros'],
+        'obras_visualizadas': estado['obras_visualizadas'],
+    }
+
+
+def _registrar_consulta_sessao_publica(request, termo_busca=None, filtros=None, livro_id=None):
+    estado = _ler_estado_sessao_publica(request)
+    estado['total_consultas'] += 1
+
+    termo = (termo_busca or '').strip()[:MAX_TAMANHO_VALOR_SESSAO]
+    if termo:
+        termo_lower = termo.lower()
+        buscas = [b for b in estado['ultimas_buscas'] if b.lower() != termo_lower]
+        buscas.insert(0, termo)
+        estado['ultimas_buscas'] = buscas[:MAX_ULTIMAS_BUSCAS_SESSAO]
+
+    if filtros:
+        filtros_limpos = {
+            chave: valor.strip()[:MAX_TAMANHO_VALOR_SESSAO]
+            for chave, valor in filtros.items()
+            if chave in FILTROS_SESSAO_PUBLICA and isinstance(valor, str) and valor.strip()
+        }
+        if filtros_limpos:
+            estado['ultimos_filtros'] = filtros_limpos
+
+    if livro_id is not None:
+        livro_str = str(livro_id)
+        obras = [oid for oid in estado['obras_visualizadas'] if oid != livro_str]
+        obras.insert(0, livro_str)
+        estado['obras_visualizadas'] = obras[:MAX_OBRAS_VISUALIZADAS_SESSAO]
+
+    request.session[SESSAO_ACERVO_PUBLICO_KEY] = estado
+    request.session.modified = True
+    return _serializar_sessao_publica(request, estado)
+
+
+class AcervoPublicoPagination(AranduPagination):
+    """Paginação padrão enriquecida com o bloco de sessão anônima no schema OpenAPI."""
+
+    def get_paginated_response_schema(self, schema):
+        base = super().get_paginated_response_schema(schema)
+        base['properties']['sessao'] = {
+            'type': 'object',
+            'properties': {
+                'anonima': {'type': 'boolean', 'example': True},
+                'total_consultas': {'type': 'integer', 'example': 1},
+                'ultimas_buscas': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'example': ['Machado de Assis'],
+                },
+                'ultimos_filtros': {
+                    'type': 'object',
+                    'additionalProperties': {'type': 'string'},
+                    'example': {'dominio_publico': 'true'},
+                },
+                'obras_visualizadas': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                    'example': [],
+                },
+            },
+        }
+        return base
+
+
+@extend_schema_view(
+    list=extend_schema(
+        tags=['API Pública (Consumo Externo)'],
+        summary='Consultar acervo público (sem autenticação, paginado e com sessão anônima)',
+        description=(
+            'Endpoint público destinado a consumo externo e visitantes anônimos. '
+            'Retorna somente metadados públicos de obras ativas e registra buscas/filtros '
+            'recentes na sessão anônima (request.session).'
+        ),
+        responses={200: AcervoPublicoListSerializer(many=True)},
+    ),
+    retrieve=extend_schema(
+        tags=['API Pública (Consumo Externo)'],
+        summary='Detalhar obra pública do acervo (sem autenticação)',
+        description=(
+            'Retorna metadados públicos e sinopse de uma obra ativa, registrando '
+            'a visualização na sessão anônima (request.session).'
+        ),
+        responses={200: AcervoPublicoDetailSerializer},
+    ),
+)
+class AcervoPublicoViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """API pública paginada do acervo para consumo externo com suporte a sessão anônima."""
+
+    permission_classes = [AllowAny]
+    pagination_class = AcervoPublicoPagination
+    throttle_scope = 'public_catalog'
+    http_method_names = ['get', 'delete', 'head', 'options']
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_class = LivroFilter
+    search_fields = ['titulo', 'autores__nome', 'isbn']
+    ordering_fields = ['titulo', 'ano_publicacao', 'criado_em', 'nota_media']
+    ordering = ['titulo']
+
+    def get_queryset(self):
+        return _construir_queryset_acervo_publico()
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return AcervoPublicoDetailSerializer
+        if self.action == 'sessao':
+            return SessaoAnonimaAcervoSerializer
+        return AcervoPublicoListSerializer
+
+    def filter_queryset(self, queryset):
+        return super().filter_queryset(queryset).distinct()
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+
+        termo_busca = (request.query_params.get('search') or '').strip()
+        filtros = {
+            chave: request.query_params.get(chave, '')
+            for chave in FILTROS_SESSAO_PUBLICA
+            if request.query_params.get(chave)
+        }
+        sessao = _registrar_consulta_sessao_publica(
+            request,
+            termo_busca=termo_busca,
+            filtros=filtros,
+        )
+
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            response = self.get_paginated_response(serializer.data)
+            response.data['sessao'] = sessao
+            return response
+
+        serializer = self.get_serializer(queryset, many=True)
+        return Response({'results': serializer.data, 'sessao': sessao}, status=status.HTTP_200_OK)
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        _registrar_consulta_sessao_publica(request, livro_id=instance.pk)
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        methods=['GET'],
+        tags=['API Pública (Consumo Externo)'],
+        summary='Consultar estado atual da sessão anônima no acervo público',
+        responses={200: SessaoAnonimaAcervoSerializer},
+    )
+    @extend_schema(
+        methods=['DELETE'],
+        tags=['API Pública (Consumo Externo)'],
+        summary='Limpar histórico salvo na sessão anônima do acervo público',
+        responses={200: SessaoAnonimaAcervoSerializer},
+    )
+    @action(detail=False, methods=['get', 'delete'], url_path='sessao', url_name='sessao')
+    def sessao(self, request):
+        if request.method == 'DELETE':
+            request.session.pop(SESSAO_ACERVO_PUBLICO_KEY, None)
+            request.session.modified = True
+
+        estado = _ler_estado_sessao_publica(request)
+        return Response(_serializar_sessao_publica(request, estado), status=status.HTTP_200_OK)
