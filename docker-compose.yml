@@ -68,14 +68,19 @@ services:
       - GUNICORN_LOG_LEVEL
       - PG_APP_USER
       - PG_APP_PASSWORD_FILE=/run/secrets/pgapp_pass
+      - SECRET_KEY
       - SECRET_KEY_FILE=/run/secrets/django_secret_key
       - EMAIL_HOST
       - EMAIL_PORT
       - EMAIL_USE_TLS
       - EMAIL_HOST_USER
+      - EMAIL_HOST_PASSWORD
       - DEFAULT_FROM_EMAIL
       - DEFAULT_REPLY_TO
       - EMAIL_HOST_PASSWORD_FILE=/run/secrets/email_pass
+      - GOOGLE_BOOKS_API_KEY
+      - GOOGLE_OAUTH_CLIENT_ID
+      - GOOGLE_OAUTH_CLIENT_SECRET
       - USE_S3_STORAGE
       - AWS_ACCESS_KEY_ID
       - AWS_SECRET_ACCESS_KEY

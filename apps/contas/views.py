@@ -1,20 +1,31 @@
-from django.contrib.auth import get_user_model
+import secrets
+from urllib.parse import urlencode
+
+from allauth.socialaccount.models import SocialApp
+from django.conf import settings
+from django.contrib.auth import get_user_model, logout as django_logout
+from django.contrib.auth.models import update_last_login
 from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
+from django.shortcuts import redirect
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, mixins, status, viewsets
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.arandu.models import Emprestimo
 
+from .adapters import construir_url_erro_oauth_frontend
 from .emails import enviar_email_reset_senha
 from .models import PerfilUsuario, Turma
 from .permissions import IsBibliotecario, IsUsuarioAtivo, obter_perfil_usuario
@@ -29,6 +40,8 @@ from .serializers import (
     LoginSerializer,
     MensagemDetalheSerializer,
     MeResponseSerializer,
+    OAuthProvidersResponseSerializer,
+    OAuthTrocarCodigoSerializer,
     RedefinirSenhaSerializer,
     TurmaSerializer,
     serializar_usuario_autenticado,
@@ -57,6 +70,152 @@ class LoginView(APIView):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+
+OAUTH_CODE_CACHE_PREFIX = 'arandu:oauth_code:'
+OAUTH_CODE_TTL_SECONDS = 60
+
+
+def _google_oauth_habilitado():
+    if getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '') and getattr(
+        settings, 'GOOGLE_OAUTH_CLIENT_SECRET', ''
+    ):
+        return True
+    try:
+        return SocialApp.objects.filter(provider='google').exists()
+    except Exception:
+        return False
+
+
+class OAuthProvidersView(APIView):
+    """Informa ao frontend quais provedores OAuth (django-allauth) estão habilitados."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=['Autenticação'],
+        summary='Listar provedores OAuth (django-allauth) habilitados',
+        responses={200: OAuthProvidersResponseSerializer},
+    )
+    def get(self, request):
+        return Response(
+            {
+                'google': {
+                    'habilitado': _google_oauth_habilitado(),
+                    'login_url': '/accounts/google/login/',
+                }
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OAuthCallbackView(APIView):
+    """
+    Ponte pós-login do django-allauth: converte a sessão OAuth em código temporário
+    de uso único (60s) e redireciona para o frontend React trocar pelo par de tokens JWT.
+    """
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
+
+    @extend_schema(
+        tags=['Autenticação'],
+        summary='Callback interno pós-login OAuth (redireciona para o Frontend com código temporário)',
+        responses={302: None},
+    )
+    def get(self, request):
+        user = getattr(request, 'user', None)
+        if user is None or not user.is_authenticated:
+            return redirect(construir_url_erro_oauth_frontend('oauth_falhou'))
+
+        perfil = obter_perfil_usuario(user)
+        if not user.is_active or (perfil is not None and not perfil.ativo):
+            django_logout(request)
+            return redirect(construir_url_erro_oauth_frontend('conta_inativa'))
+
+        if perfil is None and not (user.is_staff or user.is_superuser):
+            django_logout(request)
+            return redirect(construir_url_erro_oauth_frontend('conta_nao_cadastrada'))
+
+        codigo = secrets.token_urlsafe(32)
+        cache.set(f'{OAUTH_CODE_CACHE_PREFIX}{codigo}', user.pk, timeout=OAUTH_CODE_TTL_SECONDS)
+        django_logout(request)
+
+        base = getattr(settings, 'FRONTEND_URL', 'http://localhost:5173').rstrip('/')
+        return redirect(f"{base}/login?{urlencode({'oauth_code': codigo})}")
+
+
+class OAuthTrocarCodigoView(APIView):
+    """Troca o código temporário de uso único do OAuth (django-allauth) por tokens JWT."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_scope = 'login'
+
+    @extend_schema(
+        tags=['Autenticação'],
+        summary='Trocar código OAuth temporário (django-allauth) por tokens JWT',
+        request=OAuthTrocarCodigoSerializer,
+        responses={200: LoginResponseSerializer},
+    )
+    def post(self, request):
+        serializer = OAuthTrocarCodigoSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        codigo = serializer.validated_data['code']
+
+        cache_key = f'{OAUTH_CODE_CACHE_PREFIX}{codigo}'
+        user_id = cache.get(cache_key)
+        cache.delete(cache_key)
+
+        if not user_id:
+            return Response(
+                {
+                    'detail': _(
+                        'Código de autenticação Google inválido ou expirado. Tente entrar novamente.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = User.objects.filter(pk=user_id).first()
+        if user is None or not user.is_active:
+            return Response(
+                {'detail': _('Esta conta está desativada. Entre em contato com a biblioteca.')},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        perfil = (
+            PerfilUsuario.objects.select_related('turma', 'user')
+            .filter(user=user)
+            .first()
+        )
+        if perfil is not None and not perfil.ativo:
+            return Response(
+                {'detail': _('Esta conta está desativada. Entre em contato com a biblioteca.')},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if perfil is None and not (user.is_staff or user.is_superuser):
+            return Response(
+                {
+                    'detail': _(
+                        'Nenhuma conta escolar vinculada foi encontrada para este e-mail.'
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        refresh = RefreshToken.for_user(user)
+        update_last_login(None, user)
+
+        return Response(
+            {
+                'access': str(refresh.access_token),
+                'refresh': str(refresh),
+                'usuario': serializar_usuario_autenticado(user, perfil),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 @extend_schema(

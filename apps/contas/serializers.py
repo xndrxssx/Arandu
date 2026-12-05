@@ -406,3 +406,19 @@ class AlunoUpdateSerializer(serializers.Serializer):
             return atualizar_aluno(instance, **validated_data)
         except DjangoValidationError as exc:
             raise _converter_django_validation_error(exc)
+
+
+class OAuthTrocarCodigoSerializer(serializers.Serializer):
+    """Código temporário de uso único gerado após autenticação Google (django-allauth)."""
+
+    code = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+
+
+class OAuthProviderStatusSerializer(serializers.Serializer):
+    habilitado = serializers.BooleanField()
+    login_url = serializers.CharField()
+
+
+class OAuthProvidersResponseSerializer(serializers.Serializer):
+    google = OAuthProviderStatusSerializer()
+

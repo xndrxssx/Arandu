@@ -19,8 +19,8 @@ services:
       - "19000:9000"
       - "19001:9001"
     environment:
-      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-arandu_minio}
-      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-arandu_minio_secret_2026}
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:?Defina MINIO_ROOT_USER no .env}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:?Defina MINIO_ROOT_PASSWORD no .env}
     volumes:
       - ${MINIO_DIR:-./.data/minio}:/data
     networks:
@@ -37,8 +37,8 @@ services:
     command: ["python3", "-m", "apps.arandu.bucket_init"]
     environment:
       - AWS_S3_ENDPOINT_URL=${AWS_S3_ENDPOINT_URL:-http://minio:9000}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-arandu_minio}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-arandu_minio_secret_2026}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:?Defina AWS_ACCESS_KEY_ID no .env}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:?Defina AWS_SECRET_ACCESS_KEY no .env}
       - AWS_STORAGE_BUCKET_NAME=${AWS_STORAGE_BUCKET_NAME:-arandu-acervo}
       - AWS_PUBLIC_MEDIA_LOCATION=${AWS_PUBLIC_MEDIA_LOCATION:-public}
       - AWS_S3_REGION_NAME=${AWS_S3_REGION_NAME:-us-east-1}
