@@ -60,9 +60,12 @@ class LivroFilter(django_filters.FilterSet):
             categoria_uuid = uuid.UUID(valor)
         except (ValueError, TypeError):
             return queryset.filter(
-                Q(categoria__slug__iexact=valor) | Q(categoria__nome__iexact=valor)
+                Q(categoria__slug__iexact=valor)
+                | Q(categoria__nome__iexact=valor)
+                | Q(categorias__slug__iexact=valor)
+                | Q(categorias__nome__iexact=valor)
             )
-        return queryset.filter(categoria_id=categoria_uuid)
+        return queryset.filter(Q(categoria_id=categoria_uuid) | Q(categorias__id=categoria_uuid))
 
     def filter_disponivel(self, queryset, name, value):
         if value is True:

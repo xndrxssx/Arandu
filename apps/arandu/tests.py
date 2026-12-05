@@ -1870,3 +1870,92 @@ class AcervoPublicoESessaoAnonimaTests(APITestCase):
         self.assertEqual(resp_schema.status_code, status.HTTP_200_OK)
         self.assertIn(b'/api/publico/acervo/', resp_schema.content)
 
+
+class MultiplasCategoriasEAluguelBibliotecarioTests(CatalogoBaseMixin, APITestCase):
+    """Valida múltiplas categorias/gêneros por obra e empréstimo aberto a professores/bibliotecários."""
+
+    def setUp(self):
+        cache.clear()
+        self.criar_estrutura_base()
+        self.categoria_ficcao = Categoria.objects.create(nome='Ficção Científica')
+        self.categoria_aventura = Categoria.objects.create(nome='Aventura')
+
+    def test_cadastrar_editar_e_filtrar_livro_com_multiplas_categorias(self):
+        self._autenticar('BIB-001', self.bib_password)
+
+        resp_create = self.client.post(
+            reverse('gestao-livros-list'),
+            {
+                'titulo': 'Viagem ao Centro da Terra',
+                'autores_nomes': ['Júlio Verne'],
+                'categorias': [str(self.categoria_ficcao.id), str(self.categoria_aventura.id)],
+                'ano_publicacao': 1864,
+                'dominio_publico': True,
+                'ativo': True,
+            },
+            format='json',
+        )
+        self.assertEqual(resp_create.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp_create.data['categoria']['id'], str(self.categoria_ficcao.id))
+        cat_ids = [c['id'] for c in resp_create.data['categorias']]
+        self.assertEqual(cat_ids, [str(self.categoria_ficcao.id), str(self.categoria_aventura.id)])
+
+        livro_id = resp_create.data['id']
+
+        # Filtro no catálogo autenticado e no acervo público encontra pela categoria secundária
+        resp_cat_sec = self.client.get(
+            reverse('catalogo-livros-list'),
+            {'categoria': str(self.categoria_aventura.id)},
+        )
+        self.assertEqual(resp_cat_sec.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in resp_cat_sec.data['results']], [livro_id])
+
+        resp_pub_sec = self.client.get(
+            reverse('publico-acervo-list'),
+            {'categoria': self.categoria_aventura.slug},
+        )
+        self.assertEqual(resp_pub_sec.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in resp_pub_sec.data['results']], [livro_id])
+        self.assertEqual(len(resp_pub_sec.data['results'][0]['categorias']), 2)
+
+        # Contagem em /api/categorias/ contabiliza obras associadas via M2M
+        resp_categorias = self.client.get(reverse('catalogo-categorias-list'))
+        self.assertEqual(resp_categorias.status_code, status.HTTP_200_OK)
+        por_id = {c['id']: c['total_livros'] for c in resp_categorias.data['results']}
+        self.assertEqual(por_id[str(self.categoria_aventura.id)], 1)
+
+        # Atualização substituindo lista de categorias sincroniza categoria principal
+        resp_patch = self.client.patch(
+            reverse('gestao-livros-detail', kwargs={'pk': livro_id}),
+            {'categorias': [str(self.categoria_aventura.id)]},
+            format='json',
+        )
+        self.assertEqual(resp_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_patch.data['categoria']['id'], str(self.categoria_aventura.id))
+        self.assertEqual([c['id'] for c in resp_patch.data['categorias']], [str(self.categoria_aventura.id)])
+
+    def test_bibliotecario_pode_solicitar_listar_renovar_e_devolver_emprestimo(self):
+        self._autenticar('BIB-001', self.bib_password)
+
+        resp_emp = self.client.post(
+            reverse('emprestimos-list'),
+            {'livro': str(self.livro_aluguel.id)},
+            format='json',
+        )
+        self.assertEqual(resp_emp.status_code, status.HTTP_201_CREATED)
+        emprestimo_id = resp_emp.data['id']
+
+        resp_meus = self.client.get(reverse('emprestimos-meus'))
+        self.assertEqual(resp_meus.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_meus.data['count'], 1)
+        self.assertEqual(resp_meus.data['results'][0]['id'], emprestimo_id)
+
+        resp_renovar = self.client.post(reverse('emprestimos-renovar', kwargs={'pk': emprestimo_id}))
+        self.assertEqual(resp_renovar.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_renovar.data['renovacoes'], 1)
+
+        resp_devolver = self.client.post(reverse('emprestimos-devolver', kwargs={'pk': emprestimo_id}))
+        self.assertEqual(resp_devolver.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_devolver.data['status'], 'DEVOLVIDO')
+
+

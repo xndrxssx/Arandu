@@ -184,7 +184,13 @@ class Livro(models.Model):
         Categoria,
         on_delete=models.PROTECT,
         related_name='livros',
-        verbose_name='Categoria',
+        verbose_name='Categoria Principal',
+    )
+    categorias = models.ManyToManyField(
+        Categoria,
+        related_name='livros_categorias',
+        blank=True,
+        verbose_name='Categorias / Gêneros',
     )
     isbn = models.CharField(
         max_length=20,
