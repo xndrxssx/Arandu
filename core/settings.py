@@ -109,8 +109,37 @@ SPECTACULAR_SETTINGS = {
 # CORS headers exposed to the frontend (e.g. PDF download filename and streaming progress)
 CORS_EXPOSE_HEADERS = ['Content-Disposition', 'Content-Length']
 
-# URL base do Frontend (usada para montar links nos e-mails transacionais)
+# URL base do Frontend (usada para montar links nos e-mails transacionais e callback OAuth)
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').rstrip('/')
+
+# Google OAuth 2.0 via django-allauth (vinculado exclusivamente a contas escolares cadastradas)
+GOOGLE_OAUTH_CLIENT_ID = os.getenv('GOOGLE_OAUTH_CLIENT_ID', '').strip()
+GOOGLE_OAUTH_CLIENT_SECRET = os.getenv('GOOGLE_OAUTH_CLIENT_SECRET', '').strip()
+ACCOUNT_DEFAULT_HTTP_PROTOCOL = os.getenv(
+    'ACCOUNT_DEFAULT_HTTP_PROTOCOL',
+    'https' if IS_PRODUCTION else 'http',
+)
+SOCIALACCOUNT_ADAPTER = 'apps.contas.adapters.AranduSocialAccountAdapter'
+SOCIALACCOUNT_LOGIN_ON_GET = True
+SOCIALACCOUNT_AUTO_SIGNUP = False
+LOGIN_REDIRECT_URL = '/api/auth/oauth/callback/'
+
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        'SCOPE': ['profile', 'email'],
+        'AUTH_PARAMS': {
+            'access_type': 'online',
+            'prompt': 'select_account',
+        },
+        'OAUTH_PKCE_ENABLED': True,
+    }
+}
+if GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET:
+    SOCIALACCOUNT_PROVIDERS['google']['APP'] = {
+        'client_id': GOOGLE_OAUTH_CLIENT_ID,
+        'secret': GOOGLE_OAUTH_CLIENT_SECRET,
+        'key': '',
+    }
 
 # Validadores de senha garantidos em dev e prod
 if 'AUTH_PASSWORD_VALIDATORS' not in globals():

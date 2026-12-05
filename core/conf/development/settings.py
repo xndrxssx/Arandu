@@ -7,7 +7,15 @@ def readSecret(envvarname: str):
     return str(open(os.environ[envvarname], 'rb').read(), encoding='ascii').strip()
 
 BASE_DIR = Path(__file__).parent.parent.parent.parent
-SECRET_KEY = "X4hLwoSsPFdHQamfLcYo38iugUCd-HbZx4eNUTqrM3o"
+SECRET_KEY = (
+    readSecret('SECRET_KEY_FILE')
+    if os.getenv('SECRET_KEY_FILE') and os.path.exists(os.environ['SECRET_KEY_FILE'])
+    else os.getenv('SECRET_KEY', '').strip()
+)
+if not SECRET_KEY:
+    raise RuntimeError(
+        'SECRET_KEY ou SECRET_KEY_FILE não definida. Configure-a no arquivo .env local.'
+    )
 
 # SECURITY WARNING: don't run with debug turned on in production!
 #DEBUG = os.getenv("DEBUG", 'False').lower() in ('1', 'true', 't', 'yes', 'y')

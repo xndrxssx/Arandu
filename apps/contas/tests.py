@@ -640,3 +640,92 @@ class AdminContasTests(Epico2BaseMixin, APITestCase):
         mensagens = [str(m) for m in get_messages(resp.wsgi_request)]
         self.assertTrue(any('não é permitido desativar a si mesmo' in msg for msg in mensagens), mensagens)
         self.assertTrue(any('1 usuário(s) desativado(s)' in msg for msg in mensagens), mensagens)
+
+
+class GoogleOAuthAllauthTests(Epico2BaseMixin, APITestCase):
+    """Testes da integração Google OAuth via django-allauth + ponte de código único para JWT."""
+
+    def test_adapter_vincula_conta_escolar_ativa_e_bloqueia_nao_cadastrada_ou_inativa(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from allauth.exceptions import ImmediateHttpResponse
+        from django.test import RequestFactory
+
+        from apps.contas.adapters import AranduSocialAccountAdapter
+
+        adapter = AranduSocialAccountAdapter()
+        req = RequestFactory().get('/accounts/google/login/callback/')
+
+        # 1) E-mail de aluno cadastrado e ativo -> vincula via sociallogin.connect()
+        sociallogin_ok = SimpleNamespace(
+            is_existing=False,
+            user=SimpleNamespace(email=self.aluno_perfil.email),
+            account=SimpleNamespace(extra_data={'email': self.aluno_perfil.email, 'email_verified': True}),
+            connect=Mock(),
+        )
+        adapter.pre_social_login(req, sociallogin_ok)
+        sociallogin_ok.connect.assert_called_once_with(req, self.aluno_user)
+
+        # 2) E-mail externo não cadastrado -> bloqueia e redireciona com conta_nao_cadastrada
+        sociallogin_desconhecido = SimpleNamespace(
+            is_existing=False,
+            user=SimpleNamespace(email='visitante@gmail.com'),
+            account=SimpleNamespace(extra_data={'email': 'visitante@gmail.com', 'email_verified': True}),
+            connect=Mock(),
+        )
+        with self.assertRaises(ImmediateHttpResponse) as ctx_desconhecido:
+            adapter.pre_social_login(req, sociallogin_desconhecido)
+        self.assertIn('oauth_error=conta_nao_cadastrada', ctx_desconhecido.exception.response['Location'])
+        sociallogin_desconhecido.connect.assert_not_called()
+
+        # 3) E-mail de aluno inativo -> bloqueia com conta_inativa
+        self.aluno_perfil.ativo = False
+        self.aluno_perfil.save(update_fields=['ativo'])
+        sociallogin_inativo = SimpleNamespace(
+            is_existing=False,
+            user=SimpleNamespace(email=self.aluno_perfil.email),
+            account=SimpleNamespace(extra_data={'email': self.aluno_perfil.email, 'email_verified': True}),
+            connect=Mock(),
+        )
+        with self.assertRaises(ImmediateHttpResponse) as ctx_inativo:
+            adapter.pre_social_login(req, sociallogin_inativo)
+        self.assertIn('oauth_error=conta_inativa', ctx_inativo.exception.response['Location'])
+
+    def test_callback_oauth_gera_codigo_uso_unico_e_troca_por_jwt(self):
+        from urllib.parse import parse_qs, urlparse
+
+        self.client.force_login(self.aluno_user)
+        resp_cb = self.client.get(reverse('auth-oauth-callback'))
+        self.assertEqual(resp_cb.status_code, status.HTTP_302_FOUND)
+
+        location = resp_cb['Location']
+        qs = parse_qs(urlparse(location).query)
+        self.assertIn('oauth_code', qs)
+        codigo = qs['oauth_code'][0]
+
+        # Troca válida retorna JWT + dados do perfil
+        resp_jwt = self.client.post(
+            reverse('auth-oauth-trocar-codigo'),
+            {'code': codigo},
+            format='json',
+        )
+        self.assertEqual(resp_jwt.status_code, status.HTTP_200_OK)
+        self.assertIn('access', resp_jwt.data)
+        self.assertIn('refresh', resp_jwt.data)
+        self.assertEqual(resp_jwt.data['usuario']['email'], self.aluno_perfil.email)
+
+        # Reutilização do mesmo código falha (uso único)
+        resp_reuso = self.client.post(
+            reverse('auth-oauth-trocar-codigo'),
+            {'code': codigo},
+            format='json',
+        )
+        self.assertEqual(resp_reuso.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_providers_endpoint_informa_status_google_oauth(self):
+        resp = self.client.get(reverse('auth-oauth-providers'))
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn('google', resp.data)
+        self.assertEqual(resp.data['google']['login_url'], '/accounts/google/login/')
+

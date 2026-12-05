@@ -15,8 +15,10 @@ def readSecret(envvarname: str):
 SECRET_KEY = (
     readSecret('SECRET_KEY_FILE')
     if os.getenv('SECRET_KEY_FILE') and os.path.exists(os.environ['SECRET_KEY_FILE'])
-    else os.getenv('SECRET_KEY', 'hLwoS-HbZx4eNUTqrM3osPFdHQamfLcYo38iugUCX4d')
+    else os.getenv('SECRET_KEY', '').strip()
 )
+if not SECRET_KEY:
+    raise RuntimeError('SECRET_KEY ou SECRET_KEY_FILE obrigatória em produção.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 #DEBUG = os.getenv("DEBUG", 'False').lower() in ('1', 'true', 't', 'yes', 'y')
