@@ -1,0 +1,51 @@
+{% extends "account/base.html" %}
+
+{% block head_title %}Confirmar endereço de e-mail{% endblock %}
+
+{% block content %}
+  <div class="badge-icon{% if not confirmation %} badge-icon--danger{% endif %}" aria-hidden="true">
+    {% if confirmation %}
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+        <path d="m9 11 3 3L22 4" />
+      </svg>
+    {% else %}
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10" />
+        <line x1="12" x2="12" y1="8" y2="12" />
+        <line x1="12" x2="12.01" y1="16" y2="16" />
+      </svg>
+    {% endif %}
+  </div>
+
+  <h1>Confirmar endereço de e-mail</h1>
+
+  {% if confirmation %}
+    {% with email=confirmation.email_address.email %}
+      <p>
+        Confirme que <strong>{{ email }}</strong> pertence à sua conta escolar no
+        <strong>Arandu · Saber Digital</strong>.
+      </p>
+
+      <form method="post" action="{% url 'account_confirm_email' confirmation.key %}">
+        {% csrf_token %}
+        <div class="actions">
+          <button type="submit" class="btn btn-primary">Confirmar meu e-mail</button>
+          <a class="btn btn-secondary" href="{{ arandu_login_url|default:'/login' }}">
+            Voltar ao login
+          </a>
+        </div>
+      </form>
+    {% endwith %}
+  {% else %}
+    <p>
+      Este link de confirmação expirou ou já foi utilizado. Volte à tela de login e tente entrar
+      novamente com seu e-mail institucional do Google para receber um novo link.
+    </p>
+    <div class="actions">
+      <a class="btn btn-primary" href="{{ arandu_login_url|default:'/login' }}">
+        Ir para o login no Arandu
+      </a>
+    </div>
+  {% endif %}
+{% endblock %}

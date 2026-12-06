@@ -1,0 +1,12 @@
+Olá!
+
+Recebemos uma solicitação para confirmar o seu endereço de e-mail na Biblioteca Virtual Escolar Arandu · Saber Digital.
+
+Para concluir a confirmação, acesse o link abaixo:
+{{ activate_url }}
+
+Se você não reconhece esta solicitação, basta ignorar esta mensagem.
+
+Atenciosamente,
+Arandu · Saber Digital
+Colégio Estadual de Tempo Integral Paulo José de Oliveira
