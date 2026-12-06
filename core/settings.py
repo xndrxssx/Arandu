@@ -30,7 +30,6 @@ INSTALLED_APPS = [
     'allauth.socialaccount.providers.google',
 
     # Third-party apps
-    'widget_tweaks',
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
@@ -38,7 +37,6 @@ INSTALLED_APPS = [
     'drf_spectacular',
 
     # Project apps
-    'apps.enquetes',
     'apps.contas',
     'apps.arandu',
 ]
