@@ -110,6 +110,13 @@ CORS_EXPOSE_HEADERS = ['Content-Disposition', 'Content-Length']
 # URL base do Frontend (usada para montar links nos e-mails transacionais e callback OAuth)
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173').rstrip('/')
 
+# Disponibiliza URLs do frontend e nome da escola nos templates Django/allauth
+_ARANDU_CTX = 'apps.contas.context_processors.arandu_template_context'
+if 'TEMPLATES' in globals() and TEMPLATES:  # noqa: F405
+    _ctx_list = TEMPLATES[0].setdefault('OPTIONS', {}).setdefault('context_processors', [])  # noqa: F405
+    if _ARANDU_CTX not in _ctx_list:
+        _ctx_list.append(_ARANDU_CTX)
+
 # Google OAuth 2.0 via django-allauth (vinculado exclusivamente a contas escolares cadastradas)
 GOOGLE_OAUTH_CLIENT_ID = os.getenv('GOOGLE_OAUTH_CLIENT_ID', '').strip()
 GOOGLE_OAUTH_CLIENT_SECRET = os.getenv('GOOGLE_OAUTH_CLIENT_SECRET', '').strip()
@@ -117,6 +124,7 @@ ACCOUNT_DEFAULT_HTTP_PROTOCOL = os.getenv(
     'ACCOUNT_DEFAULT_HTTP_PROTOCOL',
     'https' if IS_PRODUCTION else 'http',
 )
+ACCOUNT_EMAIL_SUBJECT_PREFIX = '[Arandu Livros] '
 SOCIALACCOUNT_ADAPTER = 'apps.contas.adapters.AranduSocialAccountAdapter'
 SOCIALACCOUNT_LOGIN_ON_GET = True
 SOCIALACCOUNT_AUTO_SIGNUP = False

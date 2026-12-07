@@ -1,0 +1,26 @@
+{% extends "account/base.html" %}
+
+{% block head_title %}Login cancelado{% endblock %}
+
+{% block content %}
+  <div class="badge-icon badge-icon--danger" aria-hidden="true">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <path d="m15 9-6 6" />
+      <path d="m9 9 6 6" />
+    </svg>
+  </div>
+
+  <h1>Login com Google cancelado</h1>
+
+  <p>
+    Você cancelou a autenticação com a conta Google. Se preferir, pode tentar novamente ou
+    entrar utilizando sua matrícula e senha escolar.
+  </p>
+
+  <div class="actions">
+    <a class="btn btn-primary" href="{{ arandu_login_url|default:'/login' }}">
+      Voltar para o login no Arandu
+    </a>
+  </div>
+{% endblock %}
