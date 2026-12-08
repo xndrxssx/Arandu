@@ -56,3 +56,18 @@ services:
       - "8080:8000"
     extra_hosts:  # TODO to think about
       - "projetosd.local:0.0.0.0"
+
+  frontend:
+    build:
+      context: ../Arandu-UI
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8080/api}
+    container_name: arandu_frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - web
+    networks:
+      - frontend
