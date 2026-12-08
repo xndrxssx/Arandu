@@ -26,4 +26,3 @@ O **Arandu - Saber Digital** é uma plataforma centralizada para a biblioteca es
 - **Upload & Armazenamento Digital:** Armazenamento de arquivos digitais para download.
 - **Controle de Empréstimos:** Gestão de prazos de entrega, devoluções e status (Ativo, Devolvido, Atrasado).
 - **Django Admin Customizado:** Interface administrativa com relações de dependência via Inlines, filtros avançados e busca textual.
-- **Povoamento Automatizado (Faker):** Comando para gerar centenas de registros de teste com dados brasileiros realistas.
