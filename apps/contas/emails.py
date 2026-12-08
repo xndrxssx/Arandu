@@ -109,7 +109,7 @@ def enviar_email_boas_vindas_bibliotecario(perfil, senha_temporaria=None):
 
 
 def enviar_email_confirmacao_emprestimo(emprestimo):
-    """Envia e-mail HTML de confirmação de empréstimo digital (usado no Épico 4)."""
+    """Envia e-mail HTML de confirmação de empréstimo digital."""
     contexto = {
         'emprestimo': emprestimo,
         'perfil': emprestimo.usuario,

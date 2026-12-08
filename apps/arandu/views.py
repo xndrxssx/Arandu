@@ -16,7 +16,7 @@ from rest_framework import filters, mixins, status, viewsets
 
 try:
     from botocore.exceptions import ClientError
-except ImportError:  # pragma: no cover
+except ImportError:
     ClientError = None
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser

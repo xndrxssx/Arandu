@@ -95,7 +95,7 @@ SOCIALACCOUNT_EMAIL_REQUIRED = ACCOUNT_EMAIL_REQUIRED
 SOCIALACCOUNT_STORE_TOKENS = False
 ACCOUNT_EMAIL_CONFIRMATION_AUTHENTICATED_REDIRECT_URL = LOGIN_REDIRECT_URL
 
-# EMAIL SERVER SETTINGS (console em desenvolvimento — links aparecem no docker logs web)
+# Configuração de e-mail em desenvolvimento (saída no console)
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@arandu.local')
 DEFAULT_REPLY_TO = os.getenv('DEFAULT_REPLY_TO', 'biblioteca@arandu.local')

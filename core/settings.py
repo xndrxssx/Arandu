@@ -5,9 +5,9 @@ from datetime import timedelta
 IS_PRODUCTION = os.getenv("IS_PRODUCTION", 'False').lower() in ('1', 'true', 't', 'yes', 'y')
 
 if IS_PRODUCTION:
-    from .conf.production.settings import *  # noqa: F401, F403
+    from .conf.production.settings import *
 else:
-    from .conf.development.settings import *  # noqa: F401, F403
+    from .conf.development.settings import *
 
 # Application definition
 INSTALLED_APPS = [
@@ -29,20 +29,19 @@ INSTALLED_APPS = [
     # https://django-allauth.readthedocs.io/en/latest/installation.html
     'allauth.socialaccount.providers.google',
 
-    # Third-party apps
+    # Apps de terceiros
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
     'django_filters',
     'drf_spectacular',
 
-    # Project apps
+    # Apps do projeto
     'apps.contas',
     'apps.arandu',
 ]
 
-# Centralized middleware (dev and prod stay consistent)
-# LocaleMiddleware sits after SessionMiddleware; CorsMiddleware sits before CommonMiddleware.
+# Middlewares compartilhados entre desenvolvimento e produção
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
@@ -104,7 +103,7 @@ SPECTACULAR_SETTINGS = {
     'COMPONENT_SPLIT_REQUEST': True,
 }
 
-# CORS headers exposed to the frontend (e.g. PDF download filename and streaming progress)
+# Cabeçalhos CORS expostos ao frontend (download de arquivos e tamanho)
 CORS_EXPOSE_HEADERS = ['Content-Disposition', 'Content-Length']
 
 # URL base do Frontend (usada para montar links nos e-mails transacionais e callback OAuth)
@@ -148,10 +147,10 @@ if 'AUTH_PASSWORD_VALIDATORS' not in globals():
         {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
     ]
 
-# Media & Private Media (PDFs are stored in PRIVATE_MEDIA_ROOT and NEVER exposed via MEDIA_URL)
+# Mídia pública (capas) e mídia privada (PDFs/EPUBs do acervo, nunca servidos via MEDIA_URL)
 MEDIA_URL = '/media/'
-MEDIA_ROOT = os.path.join(BASE_DIR, 'media')  # noqa: F405
-PRIVATE_MEDIA_ROOT = os.path.join(BASE_DIR, 'private_media')  # noqa: F405
+MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+PRIVATE_MEDIA_ROOT = os.path.join(BASE_DIR, 'private_media')
 
 # Object Storage S3-compatível (MinIO local ou AWS S3 em produção)
 # Durante `manage.py test`, usa storage local temporário por padrão (testes S3 usam @override_settings).
@@ -180,7 +179,7 @@ AWS_S3_FILE_OVERWRITE = False
 if USE_S3_STORAGE:
     DEFAULT_FILE_STORAGE = 'apps.arandu.storage.PublicMediaStorage'
 
-# Internationalization
+# Internacionalização
 # https://docs.djangoproject.com/en/3.2/topics/i18n/
 LANGUAGE_CODE = 'pt-br'
 LANGUAGES = [
@@ -188,7 +187,7 @@ LANGUAGES = [
     ('en', 'English'),
 ]
 LOCALE_PATHS = [
-    os.path.join(BASE_DIR, 'locale'),  # noqa: F405
+    os.path.join(BASE_DIR, 'locale'),
 ]
 
 USE_I18N = True

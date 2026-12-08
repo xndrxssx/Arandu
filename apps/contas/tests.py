@@ -24,7 +24,7 @@ from apps.contas.services import atualizar_usuario, criar_aluno, criar_bibliotec
 User = get_user_model()
 
 
-class Epico2BaseMixin:
+class ContasBaseTestMixin:
     def setUp(self):
         super().setUp()
         cache.clear()
@@ -93,8 +93,8 @@ class Epico2BaseMixin:
         return resp.data
 
 
-class AutenticacaoJWTPermissoesTests(Epico2BaseMixin, APITestCase):
-    """Testes da task T2.1 — Login JWT (e-mail ou matrícula), refresh, /me/ e permissões."""
+class AutenticacaoJWTPermissoesTests(ContasBaseTestMixin, APITestCase):
+    """Testes de login JWT (e-mail ou matrícula), refresh, /me/ e permissões."""
 
     def test_login_com_email_sucesso(self):
         resp = self.client.post(
@@ -238,8 +238,8 @@ class AutenticacaoJWTPermissoesTests(Epico2BaseMixin, APITestCase):
         self.assertEqual(resp_turmas.status_code, status.HTTP_403_FORBIDDEN)
 
 
-class RecuperacaoSenhaEmailsTests(Epico2BaseMixin, APITestCase):
-    """Testes da task T2.2 — Esqueci senha, redefinir senha e templates HTML com humanize."""
+class RecuperacaoSenhaEmailsTests(ContasBaseTestMixin, APITestCase):
+    """Testes de esqueci senha, redefinir senha e templates HTML com humanize."""
 
     def test_fluxo_completo_esqueci_e_redefinir_senha(self):
         self.aluno_perfil.precisa_trocar_senha = True
@@ -356,8 +356,8 @@ class RecuperacaoSenhaEmailsTests(Epico2BaseMixin, APITestCase):
         self.assertIn('Leitura exclusiva na plataforma', html_body)
 
 
-class GestaoAlunosTurmasTests(Epico2BaseMixin, APITestCase):
-    """Testes da task T2.3 — Gestão transacional ACID de alunos e turmas pelo bibliotecário."""
+class GestaoAlunosTurmasTests(ContasBaseTestMixin, APITestCase):
+    """Testes de gestão transacional de alunos e turmas pelo bibliotecário."""
 
     def test_criar_aluno_sem_senha_gera_temporaria_e_envia_email_no_commit(self):
         self.autenticar_como('BIB-2026-01', self.bib_password)
@@ -549,8 +549,8 @@ class GestaoAlunosTurmasTests(Epico2BaseMixin, APITestCase):
         self.assertIn('ativo', ctx.exception.message_dict)
 
 
-class AdminContasTests(Epico2BaseMixin, APITestCase):
-    """Testes da task T5.1 — Provisionamento no Django Admin e actions com messages."""
+class AdminContasTests(ContasBaseTestMixin, APITestCase):
+    """Testes de provisionamento no Django Admin e actions com messages."""
 
     def setUp(self):
         super().setUp()
@@ -642,7 +642,7 @@ class AdminContasTests(Epico2BaseMixin, APITestCase):
         self.assertTrue(any('1 usuário(s) desativado(s)' in msg for msg in mensagens), mensagens)
 
 
-class GoogleOAuthAllauthTests(Epico2BaseMixin, APITestCase):
+class GoogleOAuthAllauthTests(ContasBaseTestMixin, APITestCase):
     """Testes da integração Google OAuth via django-allauth + ponte de código único para JWT."""
 
     def test_adapter_vincula_conta_escolar_ativa_e_bloqueia_nao_cadastrada_ou_inativa(self):

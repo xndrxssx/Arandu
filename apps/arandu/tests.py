@@ -215,7 +215,7 @@ class CatalogoBaseMixin:
         )
         self.livro_esgotado.autores.add(self.autor_colaborador)
 
-        # Obra 5: Oculta (ativo=False) — não deve aparecer no catálogo público/aluno
+        # Obra 5: oculta (ativo=False), não deve aparecer no catálogo público/aluno
         self.livro_oculto = Livro.objects.create(
             titulo='Rascunho Interno',
             categoria=self.cat_mat,
@@ -278,7 +278,7 @@ class ValidadoresERegraHibridaTests(CatalogoBaseMixin, APITestCase):
 
 
 class CatalogoLivrosAPITests(CatalogoBaseMixin, APITestCase):
-    """Testes da T3.1 — Catálogo paginado, filtros, busca, detalhes e zero N+1."""
+    """Testes do catálogo paginado, filtros, busca, detalhes e contagem de queries."""
 
     def test_catalogo_exige_autenticacao(self):
         resp = self.client.get(reverse('catalogo-livros-list'))
@@ -368,23 +368,23 @@ class CatalogoLivrosAPITests(CatalogoBaseMixin, APITestCase):
     def test_regras_pode_ler_e_pode_baixar_nos_detalhes(self):
         self.autenticar_como('2026-01001', self.aluno_password)
 
-        # 1. Domínio Público PDF → pode_baixar=True e pode_ler=True sem empréstimo
+        # 1. Domínio Público PDF: pode_baixar=True e pode_ler=True sem empréstimo
         r_dp_pdf = self.client.get(reverse('catalogo-livros-detail', args=[self.livro_dp_pdf.id]))
         self.assertTrue(r_dp_pdf.data['pode_baixar'])
         self.assertTrue(r_dp_pdf.data['pode_ler'])
 
-        # 2. Domínio Público EPUB → pode_baixar=True e pode_ler=False (leitor web só PDF)
+        # 2. Domínio Público EPUB: pode_baixar=True e pode_ler=False (leitor web só PDF)
         r_dp_epub = self.client.get(reverse('catalogo-livros-detail', args=[self.livro_dp_epub.id]))
         self.assertTrue(r_dp_epub.data['pode_baixar'])
         self.assertFalse(r_dp_epub.data['pode_ler'])
 
-        # 3. Aluguel Temporário PDF sem empréstimo → ambos False
+        # 3. Aluguel Temporário PDF sem empréstimo: ambos False
         r_aluguel_sem = self.client.get(reverse('catalogo-livros-detail', args=[self.livro_aluguel.id]))
         self.assertFalse(r_aluguel_sem.data['pode_baixar'])
         self.assertFalse(r_aluguel_sem.data['pode_ler'])
         self.assertIsNone(r_aluguel_sem.data['meu_emprestimo'])
 
-        # 4. Aluguel Temporário PDF com empréstimo ATIVO → pode_ler=True, pode_baixar=False
+        # 4. Aluguel Temporário PDF com empréstimo ATIVO: pode_ler=True, pode_baixar=False
         emprestimo = Emprestimo.objects.create(
             usuario=self.aluno_perfil,
             livro=self.livro_aluguel,
@@ -418,7 +418,7 @@ class CatalogoLivrosAPITests(CatalogoBaseMixin, APITestCase):
         self.assertEqual(resp_inicial.status_code, status.HTTP_200_OK)
         self.assertEqual(len(resp_inicial.data['results']), 4)
 
-        # Adiciona mais 3 livros com autores, avaliações e acessos — número de queries deve permanecer idêntico (O(1))
+        # Adiciona mais 3 livros para verificar que o número de queries permanece constante
         for idx in range(3):
             extra = Livro.objects.create(
                 titulo=f'Obra Extra {idx}',
@@ -455,20 +455,20 @@ class AvaliacoesLivroAPITests(CatalogoBaseMixin, APITestCase):
         self.autenticar_como('2026-01001', self.aluno_password)
         url = reverse('catalogo-livros-avaliacoes', args=[self.livro_dp_pdf.id])
 
-        # Criar primeira avaliação → 201
+        # Criar primeira avaliação (201)
         r_create = self.client.post(url, {'nota': 4, 'comentario': 'Leitura ótima!'}, format='json')
         self.assertEqual(r_create.status_code, status.HTTP_201_CREATED)
         self.assertEqual(r_create.data['nota'], 4)
         self.assertEqual(r_create.data['usuario_nome'], 'Maria Eduarda')
         self.assertEqual(r_create.data['usuario_turma'], '3º Ano A')
 
-        # Reenviar POST pelo mesmo usuário → atualiza (200) mantendo 1 avaliação por usuário/livro
+        # Reenviar POST pelo mesmo usuário atualiza (200) mantendo 1 avaliação por usuário/livro
         r_update = self.client.post(url, {'nota': 5, 'comentario': 'Reavaliando: obra-prima!'}, format='json')
         self.assertEqual(r_update.status_code, status.HTTP_200_OK)
         self.assertEqual(r_update.data['nota'], 5)
         self.assertEqual(Avaliacao.objects.filter(livro=self.livro_dp_pdf).count(), 1)
 
-        # Nota fora do intervalo 1..5 → 400
+        # Nota fora do intervalo 1..5 retorna 400
         r_invalida = self.client.post(url, {'nota': 6}, format='json')
         self.assertEqual(r_invalida.status_code, status.HTTP_400_BAD_REQUEST)
 
@@ -535,7 +535,7 @@ class AuxiliaresCatalogoAPITests(CatalogoBaseMixin, APITestCase):
 
 
 class GestaoAcervoEResumoAPITests(CatalogoBaseMixin, APITestCase):
-    """Testes da T3.2 — Gestão do acervo (multipart PDF/EPUB), ativar/ocultar e /api/gestao/resumo/."""
+    """Testes de gestão do acervo (multipart PDF/EPUB), ativar/ocultar e /api/gestao/resumo/."""
 
     def test_aluno_recebe_403_na_gestao_de_livros_e_resumo(self):
         self.autenticar_como('2026-01001', self.aluno_password)
@@ -614,7 +614,7 @@ class GestaoAcervoEResumoAPITests(CatalogoBaseMixin, APITestCase):
     def test_upload_epub_aceito_em_dominio_publico_e_rejeitado_em_aluguel(self):
         self.autenticar_como('BIB-2026-10', self.bib_password)
 
-        # Em aluguel temporário (dominio_publico=False) → 400
+        # Em aluguel temporário (dominio_publico=False) retorna 400
         resp_negado = self.client.post(
             reverse('gestao-livros-list'),
             {
@@ -629,7 +629,7 @@ class GestaoAcervoEResumoAPITests(CatalogoBaseMixin, APITestCase):
         self.assertEqual(resp_negado.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('arquivo_pdf', resp_negado.data)
 
-        # Em domínio público (dominio_publico=True) → 201
+        # Em domínio público (dominio_publico=True) retorna 201
         resp_ok = self.client.post(
             reverse('gestao-livros-list'),
             {
@@ -704,7 +704,7 @@ class GestaoAcervoEResumoAPITests(CatalogoBaseMixin, APITestCase):
 
 
 class AdminAranduTests(CatalogoBaseMixin, APITestCase):
-    """Testes da task T5.1 — Django Admin de Arandu e action ACID idempotente de devolução."""
+    """Testes do Django Admin de Arandu e action idempotente de devolução."""
 
     def setUp(self):
         super().setUp()
@@ -780,7 +780,7 @@ class AdminAranduTests(CatalogoBaseMixin, APITestCase):
 
 
 class EmprestimoAcidTests(CatalogoBaseMixin, APITestCase):
-    """Testes da task T4.1 — Serviço transacional ACID de empréstimos e endpoints."""
+    """Testes do serviço transacional de empréstimos e endpoints."""
 
     def test_solicitar_emprestimo_sucesso_decrementa_estoque_e_envia_email_on_commit(self):
         self.autenticar_como('2026-01001', self.aluno_password)
@@ -1116,7 +1116,7 @@ class StorageBucketTests(TestCase):
 
 
 class ArquivoProtegidoTests(CatalogoBaseMixin, APITestCase):
-    """Testes da task T4.2 — Endpoints protegidos /ler/ e /download/ + RegistroAcesso."""
+    """Testes dos endpoints protegidos /ler/ e /download/ e RegistroAcesso."""
 
     def _ler_stream(self, resp):
         request_finished.disconnect(close_old_connections)

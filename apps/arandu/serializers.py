@@ -207,7 +207,7 @@ class AvaliacaoCreateUpdateSerializer(serializers.Serializer):
 
 
 class LivroListSerializer(serializers.ModelSerializer):
-    """Serializer de listagem do catálogo — nunca expõe a URL direta do arquivo privado."""
+    """Serializer de listagem do catálogo: nunca expõe a URL direta do arquivo privado."""
 
     autores = AutorResumoSerializer(many=True, read_only=True)
     categoria = CategoriaResumoSerializer(read_only=True)
@@ -723,7 +723,7 @@ class GestaoResumoSerializer(serializers.Serializer):
 
 
 class EmprestimoLivroDetalhesSerializer(serializers.ModelSerializer):
-    """Resumo da obra dentro de um empréstimo — nunca expõe a URL direta do arquivo privado."""
+    """Resumo da obra dentro de um empréstimo: nunca expõe a URL direta do arquivo privado."""
 
     autores = AutorResumoSerializer(many=True, read_only=True)
     categoria = CategoriaResumoSerializer(read_only=True)
